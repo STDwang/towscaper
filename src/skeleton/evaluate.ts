@@ -1,14 +1,17 @@
 import type { VoxelGrid } from '../game/gridLogic';
 import type { IrregularQuadGrid } from '../game/types';
+import { evaluateAnchors } from './rules/anchors';
+import { evaluateSpatialFeatures } from './rules/features';
 import { evaluateMasses } from './rules/masses';
 import { evaluateOpenings } from './rules/openings';
 import { evaluatePlinths } from './rules/plinths';
 import { evaluateRoofs } from './rules/roofs';
+import { evaluateSupports } from './rules/supports';
 import { evaluateWalls } from './rules/walls';
 import type { Anchor, Feature, Skeleton } from './types';
 
 /**
- * 骨架全量求值入口（规则 R1–R11 + R15 攒尖亭基础）：
+ * 骨架全量求值入口（完整覆盖规则 R1–R19 与全部 6 类挂点）：
  * 纯函数确定性求值，严禁引入 three，严禁使用 Math.random()。
  * 同一组 (grid, voxels, seed, revision) 多次求值返回完全深度相等的 Skeleton。
  */
@@ -40,7 +43,7 @@ export function evaluateSkeleton(
     cellMassMap,
   );
 
-  // 4. R9 + R10 + R11（含 R15 攒尖亭）：屋面片合并、PCA 屋脊、披檐、山墙、天井与起翘檐角
+  // 4. R9 + R10 + R11（含 R15 亭 / R16 阁顶层攒尖与雨链/檐角挂点）
   const { roofs, roofFeatures, roofAnchors } = evaluateRoofs(
     grid,
     voxels,
@@ -58,8 +61,37 @@ export function evaluateSkeleton(
     nextFeatureId,
   );
 
-  const features: Feature[] = [...dockFeatures, ...roofFeatures, ...balconyFeatures];
-  const anchors: Anchor[] = [...dockAnchors, ...roofAnchors];
+  // 6. R12 + R13 + R14：挑楼斜撑、廊桥/过街楼、吊脚柱
+  const supports = evaluateSupports(grid, voxels, masses, cellMassMap);
+
+  // 7. R16 + R17 + R18：阁、封闭水池、天井院（含天井种树点）
+  const {
+    features: spatialFeatures,
+    anchors: spatialAnchors,
+    pondQuadIds,
+    courtyardYardQuadIds,
+  } = evaluateSpatialFeatures(grid, voxels, masses, nextFeatureId);
+
+  // 8. R19 + 环境挂点：烟囱、临水空台基种树点、临水空水面泊船点
+  const extraAnchors = evaluateAnchors(
+    grid,
+    voxels,
+    masses,
+    plinths,
+    roofs,
+    openWater,
+    pondQuadIds,
+    courtyardYardQuadIds,
+    seed,
+  );
+
+  const features: Feature[] = [
+    ...dockFeatures,
+    ...roofFeatures,
+    ...balconyFeatures,
+    ...spatialFeatures,
+  ];
+  const anchors: Anchor[] = [...dockAnchors, ...roofAnchors, ...spatialAnchors, ...extraAnchors];
 
   return {
     revision,
@@ -68,7 +100,7 @@ export function evaluateSkeleton(
     plinths,
     walls,
     roofs,
-    supports: [],
+    supports,
     features,
     anchors,
     openWater,

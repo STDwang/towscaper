@@ -441,6 +441,217 @@ test('C08 2 层长屋上层缩进一格：验证 R9 披檐 lean_to、贴高墙�
   assert.equal(sawBalcony, true, 'R8 should produce balcony across seeds');
 });
 
+test('C09 二层向水面挑出一格：验证 R12 挑楼斜撑 corbel', () => {
+  const voxels: VoxelGrid = new Map();
+  // 主楼 (3,3) 落地 2 层
+  setVoxel(REG_GRID, voxels, qid(3, 3), 0, 'ink', 1);
+  setVoxel(REG_GRID, voxels, qid(3, 3), 1, 'ink', 2);
+  setVoxel(REG_GRID, voxels, qid(3, 3), 2, 'ink', 3);
+  // 向东挑出一格 (4,3) 位于 2 层，下方 (4,3) y=0,1 均为水
+  setVoxel(REG_GRID, voxels, qid(4, 3), 2, 'ink', 4);
+
+  const sk = evaluateSkeleton(REG_GRID, voxels, TEST_SEED, 9);
+  assert.equal(sk.masses.length, 1);
+  assert.equal(sk.supports.length, 1);
+  const sup = sk.supports[0];
+  assert.equal(sup.kind, 'corbel');
+  assert.equal(sup.quadId, qid(4, 3));
+  assert.equal(sup.level, 2);
+  assert.equal(sup.massId, sk.masses[0].id);
+  // 斜撑方向应指向依托主楼 (-X)
+  assert.ok(sup.dir.x < -0.99);
+});
+
+test('C10 两栋隔一格水二层相连：验证 R13 石拱廊桥 arch_bridge 与过街楼 street_arch', () => {
+  // 1) 下方为水 -> arch_bridge
+  const bridgeVoxels: VoxelGrid = new Map();
+  for (const c of [2, 4]) {
+    setVoxel(REG_GRID, bridgeVoxels, qid(c, 3), 0, 'ink', 1);
+    setVoxel(REG_GRID, bridgeVoxels, qid(c, 3), 1, 'ink', 2);
+    setVoxel(REG_GRID, bridgeVoxels, qid(c, 3), 2, 'ink', 3);
+  }
+  // 中间 (3,3) 仅在 2 层相连，下方为水
+  setVoxel(REG_GRID, bridgeVoxels, qid(3, 3), 2, 'ink', 4);
+
+  const skBridge = evaluateSkeleton(REG_GRID, bridgeVoxels, TEST_SEED, 10);
+  assert.equal(skBridge.supports.length, 1);
+  const arch = skBridge.supports[0];
+  assert.equal(arch.kind, 'arch_bridge');
+  assert.equal(arch.quadId, qid(3, 3));
+  assert.equal(arch.level, 2);
+  assert.equal(arch.bottomPos.y, 0);
+  assert.ok(Math.abs(arch.dir.x) > 0.99);
+
+  // 2) 下方为台基 -> street_arch（过街楼）
+  const streetArchVoxels: VoxelGrid = new Map(bridgeVoxels);
+  setVoxel(REG_GRID, streetArchVoxels, qid(3, 3), 0, 'ink', 5);
+  const skStreet = evaluateSkeleton(REG_GRID, streetArchVoxels, TEST_SEED, 11);
+  assert.equal(skStreet.supports.length, 1);
+  assert.equal(skStreet.supports[0].kind, 'street_arch');
+  assert.equal(skStreet.supports[0].bottomPos.y, PLINTH_HEIGHT);
+});
+
+test('C11 悬空的孤立体素：验证 R14 吊脚柱 stilt 落到水面或下方台基', () => {
+  // 1) 悬空在水面上方
+  const waterStilt: VoxelGrid = new Map();
+  setVoxel(REG_GRID, waterStilt, qid(3, 3), 2, 'wood', 1);
+  const sk1 = evaluateSkeleton(REG_GRID, waterStilt, TEST_SEED, 12);
+  assert.equal(sk1.supports.length, 1);
+  assert.equal(sk1.supports[0].kind, 'stilt');
+  assert.equal(sk1.supports[0].quadId, qid(3, 3));
+  assert.equal(sk1.supports[0].level, 2);
+  assert.equal(sk1.supports[0].bottomPos.y, 0);
+  assert.equal(sk1.supports[0].dir.y, -1);
+
+  // 2) 下方存在第 0 层台基时，吊脚柱落到台基顶面
+  const plinthStilt: VoxelGrid = new Map(waterStilt);
+  setVoxel(REG_GRID, plinthStilt, qid(3, 3), 0, 'wood', 2);
+  const sk2 = evaluateSkeleton(REG_GRID, plinthStilt, TEST_SEED, 13);
+  assert.equal(sk2.supports.length, 1);
+  assert.equal(sk2.supports[0].kind, 'stilt');
+  assert.equal(sk2.supports[0].bottomPos.y, PLINTH_HEIGHT);
+});
+
+test('C12 单格 4 层：验证 R16 阁 Feature(tower) 与顶层攒尖顶 spire', () => {
+  const voxels: VoxelGrid = new Map();
+  setVoxel(REG_GRID, voxels, qid(3, 3), 0, 'slate', 1);
+  setVoxel(REG_GRID, voxels, qid(3, 3), 1, 'slate', 2);
+  setVoxel(REG_GRID, voxels, qid(3, 3), 2, 'slate', 3);
+  setVoxel(REG_GRID, voxels, qid(3, 3), 3, 'slate', 4);
+  setVoxel(REG_GRID, voxels, qid(3, 3), 4, 'slate', 5);
+
+  const sk = evaluateSkeleton(REG_GRID, voxels, TEST_SEED, 14);
+  assert.equal(sk.masses.length, 1);
+  assert.equal(sk.masses[0].cells.length, 4);
+  assert.equal(sk.roofs.length, 1);
+  assert.equal(sk.roofs[0].kind, 'spire');
+  assert.equal(sk.roofs[0].ridge, null);
+  assert.equal(sk.roofs[0].level, 4);
+
+  const towers = sk.features.filter((f) => f.kind === 'tower');
+  assert.equal(towers.length, 1);
+  assert.equal(towers[0].quadId, qid(3, 3));
+  assert.equal(towers[0].massId, sk.masses[0].id);
+  // 阁不应误报为单层亭
+  assert.equal(sk.features.filter((f) => f.kind === 'pavilion').length, 0);
+});
+
+test('C13 四面围合一格水与 R18 天井院：验证 R17 pond 与 R18 courtyard_yard + tree_spot', () => {
+  const voxels: VoxelGrid = new Map();
+  const ring: Array<[number, number]> = [
+    [2, 3],
+    [4, 3],
+    [3, 2],
+    [3, 4],
+  ];
+  for (const [c, r] of ring) {
+    setVoxel(REG_GRID, voxels, qid(c, r), 0, 'ink', 1);
+    setVoxel(REG_GRID, voxels, qid(c, r), 1, 'ink', 2);
+  }
+
+  // 1) 中间 (3,3) 为空水面 -> R17 pond，且该格不生成 boat_spot
+  const skPond = evaluateSkeleton(REG_GRID, voxels, TEST_SEED, 15);
+  const ponds = skPond.features.filter((f) => f.kind === 'pond');
+  assert.equal(ponds.length, 1);
+  assert.equal(ponds[0].quadId, qid(3, 3));
+  const centerPos = REG_GRID.quads[qid(3, 3)].center;
+  const boatInPond = skPond.anchors.some(
+    (a) =>
+      a.kind === 'boat_spot' &&
+      Math.hypot(a.pos.x - centerPos.x, a.pos.z - centerPos.z) < 1e-4,
+  );
+  assert.equal(boatInPond, false);
+
+  // 2) 中间 (3,3) 铺上第 0 层台基（上方无房）-> R18 courtyard_yard + tree_spot
+  const yardVoxels: VoxelGrid = new Map(voxels);
+  setVoxel(REG_GRID, yardVoxels, qid(3, 3), 0, 'ink', 3);
+  const skYard = evaluateSkeleton(REG_GRID, yardVoxels, TEST_SEED, 16);
+  assert.equal(skYard.features.filter((f) => f.kind === 'pond').length, 0);
+  const yards = skYard.features.filter((f) => f.kind === 'courtyard_yard');
+  assert.equal(yards.length, 1);
+  assert.equal(yards[0].quadId, qid(3, 3));
+  const treeInYard = skYard.anchors.some(
+    (a) =>
+      a.kind === 'tree_spot' &&
+      Math.hypot(a.pos.x - centerPos.x, a.pos.z - centerPos.z) < 1e-4,
+  );
+  assert.equal(treeInYard, true);
+});
+
+test('C14 沿河街屋（台基 2 格宽 + 靠里 6 格 2 层房屋）：验证 R6/R7/R8/R19 与全部 6 类挂点', () => {
+  const voxels: VoxelGrid = new Map();
+  // c = 1..6（6 格长），r = 3 为沿河空台基，r = 2 为靠里 6 格 2 层房屋（下方带台基，合共台基 2 格宽）
+  for (let c = 1; c <= 6; c++) {
+    setVoxel(REG_GRID, voxels, qid(c, 3), 0, 'ink', c);
+    setVoxel(REG_GRID, voxels, qid(c, 2), 0, 'ink', c + 10);
+    setVoxel(REG_GRID, voxels, qid(c, 2), 1, 'ink', c + 20);
+    setVoxel(REG_GRID, voxels, qid(c, 2), 2, 'ink', c + 30);
+  }
+
+  const sk = evaluateSkeleton(REG_GRID, voxels, TEST_SEED, 17);
+  assert.equal(sk.plinths.length, 12);
+  assert.equal(sk.masses.length, 1);
+  assert.equal(sk.masses[0].cells.length, 12);
+  assert.equal(sk.roofs.length, 1);
+  assert.equal(sk.roofs[0].cellIds.length, 6);
+
+  // R6：1 层临街（南侧面向 r=3 台基）6 段外墙
+  const l1Street = sk.walls.filter(
+    (w) => w.level === 1 && w.facing === 'street' && w.kind === 'exterior',
+  );
+  assert.equal(l1Street.length, 6);
+  for (const w of l1Street) {
+    assert.ok(w.opening === 'door' || w.opening === 'shopfront' || w.opening === 'window');
+  }
+
+  // R7：1 层临水外墙共 8 段（北侧面向 r=1 水面 6 段 + 东西两端 1 层临水外墙 2 段）
+  const l1Water = sk.walls.filter(
+    (w) => w.level === 1 && w.facing === 'water' && w.kind === 'exterior',
+  );
+  assert.equal(l1Water.length, 8);
+  for (const w of l1Water) {
+    assert.ok(w.opening === 'backdoor' || w.opening === 'window');
+  }
+
+  // R8：2 层临水外墙为 window 或 balcony
+  const l2Water = sk.walls.filter(
+    (w) => w.level === 2 && w.facing === 'water' && w.kind === 'exterior',
+  );
+  assert.equal(l2Water.length, 6);
+  for (const w of l2Water) {
+    assert.ok(w.opening === 'window' || w.opening === 'balcony');
+  }
+
+  // R19：6 格屋面精确生成 1 个烟囱挂点
+  const chimneys = sk.anchors.filter((a) => a.kind === 'chimney');
+  assert.equal(chimneys.length, 1);
+  assert.equal(chimneys[0].massId, sk.masses[0].id);
+
+  // 其余环境与建筑挂点均应存在
+  const eaveCorners = sk.anchors.filter((a) => a.kind === 'eave_corner');
+  const rainChains = sk.anchors.filter((a) => a.kind === 'rain_chain');
+  const treeSpots = sk.anchors.filter((a) => a.kind === 'tree_spot');
+  const boatSpots = sk.anchors.filter((a) => a.kind === 'boat_spot');
+
+  assert.equal(eaveCorners.length, 4);
+  assert.ok(rainChains.length >= 2, `expected >= 2 waterfront rain_chain anchors, got ${rainChains.length}`);
+  assert.equal(treeSpots.length, 6); // r=3 沿河 6 格临水空台基
+  assert.ok(boatSpots.length >= 6, `expected >= 6 waterfront boat_spot anchors, got ${boatSpots.length}`);
+
+  // 验证全部 6 类挂点（含 dock）在确定性种子范围内完整产出
+  let sawDock = sk.anchors.some((a) => a.kind === 'dock');
+  if (!sawDock) {
+    for (let s = 1; s <= 10; s++) {
+      const res = evaluateSkeleton(REG_GRID, voxels, s * 73, 1);
+      if (res.anchors.some((a) => a.kind === 'dock')) {
+        sawDock = true;
+        break;
+      }
+    }
+  }
+  assert.equal(sawDock, true);
+});
+
 test('确定性测试：同一组体素（规则网格与真实不规则网格）求值两次完全深度相等且与插入顺序无关', () => {
   const irregGrid = generateIrregularQuadGrid(202605);
   const interior = irregGrid.quads.filter((q) => q.edges.every((e) => e.neighborId !== null));

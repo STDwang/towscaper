@@ -9,6 +9,7 @@ import {
   levelTopY,
 } from '../constants';
 import type { Anchor, Feature, Mass, RoofPatch, Vec3 } from '../types';
+import { isTowerMass } from './features';
 import { wallEdgeKey, type WallRecord } from './walls';
 
 export interface RoofEvaluationResult {
@@ -24,6 +25,7 @@ interface BoundaryHalfEdge {
   pB: Vec2;
   outward: Vec2;
   againstHighWall: boolean;
+  overWater: boolean;
 }
 
 function normalize2D(x: number, z: number): Vec2 {
@@ -250,6 +252,20 @@ export function evaluateRoofs(
             const againstHighWall =
               edge.neighborId !== null && voxels.has(coordKey(edge.neighborId, level + 1));
 
+            let neighborHasSolid = false;
+            if (edge.neighborId !== null) {
+              if (voxels.has(coordKey(edge.neighborId, 0))) {
+                neighborHasSolid = true;
+              } else {
+                for (let ly = level + 1; ly >= 1; ly--) {
+                  if (voxels.has(coordKey(edge.neighborId, ly))) {
+                    neighborHasSolid = true;
+                    break;
+                  }
+                }
+              }
+            }
+
             const he: BoundaryHalfEdge = {
               vA: edge.vA,
               vB: edge.vB,
@@ -257,6 +273,7 @@ export function evaluateRoofs(
               pB: q.verts[(ei + 1) % 4],
               outward: quadEdgeOutwardNormal(q, ei),
               againstHighWall,
+              overWater: !neighborHasSolid,
             };
             boundaryEdges.push(he);
             if (againstHighWall) {
@@ -274,9 +291,12 @@ export function evaluateRoofs(
 
         // R15 检测：单格单层独立体块 -> 攒尖亭（C03）
         const isPavilionSpire = mass.cells.length === 1 && level === 1;
+        // R16 检测：单格达 4 层独立体块顶层 -> 阁攒尖顶（C12）
+        const isTowerTopSpire =
+          isTowerMass(mass) && level === mass.cells[mass.cells.length - 1].y;
 
         let kind: RoofPatch['kind'] = 'gable';
-        if (isPavilionSpire) {
+        if (isPavilionSpire || isTowerTopSpire) {
           kind = 'spire';
         } else if (hasInteriorCell) {
           kind = 'courtyard';
@@ -365,6 +385,15 @@ export function evaluateRoofs(
                 dir: { x: outDir.x, y: 0, z: outDir.z },
                 massId: mass.id,
               });
+              // 临水檐角生成雨链挂点（rain_chain）
+              if (prevEdge.overWater || curEdge.overWater) {
+                roofAnchors.push({
+                  kind: 'rain_chain',
+                  pos: cornerPos,
+                  dir: { x: 0, y: -1, z: 0 },
+                  massId: mass.id,
+                });
+              }
             }
           }
         }
@@ -375,15 +404,17 @@ export function evaluateRoofs(
 
         if (kind === 'spire') {
           ridge = null;
-          const q = grid.quads[patchCells[0]];
-          roofFeatures.push({
-            id: nextFeatureId(),
-            kind: 'pavilion',
-            quadId: q.id,
-            massId: mass.id,
-            pos: { x: q.center.x, y: levelTopY(level), z: q.center.z },
-            dir: { x: 0, y: 1, z: 0 },
-          });
+          if (isPavilionSpire) {
+            const q = grid.quads[patchCells[0]];
+            roofFeatures.push({
+              id: nextFeatureId(),
+              kind: 'pavilion',
+              quadId: q.id,
+              massId: mass.id,
+              pos: { x: q.center.x, y: levelTopY(level), z: q.center.z },
+              dir: { x: 0, y: 1, z: 0 },
+            });
+          }
         } else if (kind === 'lean_to') {
           // 单坡披檐：屋脊紧贴高墙侧，沿高墙边界方向展开
           let sumDx = 0;
