@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { coordKey, type VoxelGrid } from '../game/gridLogic';
 import type { IrregularQuadGrid, PaletteId, QuadCell, Vec2 } from '../game/types';
 import { evaluateSkeleton } from '../skeleton/evaluate';
+import { createSeededRandom } from '../render/random';
 import { createPlumTree, type PlumTreeInstance } from '../render/dressing/plumTree';
 import {
   createRainChain,
@@ -24,20 +25,43 @@ export interface S1SliceScene {
   dispose(): void;
 }
 
-function createWaterMistTexture(): THREE.CanvasTexture {
+function createWaterMistTexture(seed: number): THREE.CanvasTexture {
+  const rand = createSeededRandom(seed ^ 0x4f12a);
   const w = 256;
   const h = 128;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
-  const g = ctx.createRadialGradient(w * 0.5, h * 0.55, 8, w * 0.5, h * 0.52, w * 0.48);
-  g.addColorStop(0, 'rgba(148, 184, 188, 0.72)');
-  g.addColorStop(0.45, 'rgba(134, 169, 172, 0.42)');
-  g.addColorStop(0.8, 'rgba(120, 156, 160, 0.14)');
-  g.addColorStop(1, 'rgba(120, 156, 160, 0)');
-  ctx.fillStyle = g;
+  ctx.clearRect(0, 0, w, h);
+
+  // 用 18 团大小/明暗/偏移各异的柔和云雾斑块叠出自然不规则团块（根除平直雾墙感）
+  for (let i = 0; i < 18; i++) {
+    const cx = w * (0.2 + rand() * 0.6);
+    const cy = h * (0.25 + rand() * 0.5);
+    const r = Math.min(w, h) * (0.18 + rand() * 0.28);
+    const alpha = 0.08 + rand() * 0.14;
+    const tone = 132 + Math.floor(rand() * 28);
+    const g = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
+    g.addColorStop(0, `rgba(${tone}, ${tone + 34}, ${tone + 38}, ${alpha})`);
+    g.addColorStop(0.55, `rgba(${tone - 8}, ${tone + 26}, ${tone + 30}, ${alpha * 0.45})`);
+    g.addColorStop(1, `rgba(${tone - 12}, ${tone + 20}, ${tone + 24}, 0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 外缘椭圆柔化遮罩确保零硬矩形边
+  ctx.globalCompositeOperation = 'destination-in';
+  const mask = ctx.createRadialGradient(w * 0.5, h * 0.5, 10, w * 0.5, h * 0.5, w * 0.48);
+  mask.addColorStop(0, 'rgba(255,255,255,1)');
+  mask.addColorStop(0.68, 'rgba(255,255,255,0.75)');
+  mask.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = mask;
   ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -199,22 +223,24 @@ export function createS1SliceScene(seed = 20261206): S1SliceScene {
   rainChain.group.position.set(0.92, 1.62, 2.65);
   group.add(rainChain.group);
 
-  // 4.5 S1 贴水流动低雾团（横铺水面与白墙脚之间，揉出 r01 烟雨空气层次）
+  // 4.5 S1 贴水不规则流动雾团（高低错落、留出船身与近景倒影呼吸窗口，根除平直雾墙感）
   const mistGroup = new THREE.Group();
   mistGroup.name = 'S1_WaterMistCards';
-  const mistTex = createWaterMistTexture();
+  const mistTexA = createWaterMistTexture(seed + 71);
+  const mistTexB = createWaterMistTexture(seed + 173);
   const mistConfigs = [
-    { x: -1.4, y: 0.42, z: -1.8, sx: 4.8, sy: 1.65, op: 0.58, spd: 0.08 },
-    { x: 0.8, y: 0.48, z: -2.05, sx: 5.4, sy: 1.85, op: 0.62, spd: 0.06 },
-    { x: 2.3, y: 0.56, z: -1.65, sx: 4.4, sy: 1.6, op: 0.52, spd: 0.07 },
-    { x: -0.6, y: 0.34, z: -0.85, sx: 3.8, sy: 1.15, op: 0.38, spd: 0.09 },
-    { x: 1.25, y: 0.36, z: -0.65, sx: 3.6, sy: 1.25, op: 0.42, spd: 0.07 },
-    { x: -1.9, y: 0.52, z: -0.25, sx: 3.2, sy: 1.35, op: 0.36, spd: 0.05 },
+    { x: -1.85, y: 0.44, z: -1.55, sx: 4.1, sy: 1.55, op: 0.68, spd: 0.08, alt: false },
+    { x: 0.55, y: 0.32, z: -1.95, sx: 4.6, sy: 1.35, op: 0.56, spd: 0.06, alt: true },
+    { x: 2.05, y: 0.54, z: -1.35, sx: 4.4, sy: 1.85, op: 0.72, spd: 0.07, alt: false },
+    { x: -1.15, y: 0.24, z: -0.65, sx: 3.1, sy: 0.95, op: 0.46, spd: 0.09, alt: true },
+    { x: 1.15, y: 0.28, z: -0.45, sx: 3.3, sy: 1.12, op: 0.52, spd: 0.07, alt: false },
+    { x: -2.25, y: 0.68, z: -0.15, sx: 3.0, sy: 1.45, op: 0.44, spd: 0.05, alt: true },
+    { x: 0.05, y: 0.88, z: -2.45, sx: 5.2, sy: 1.9, op: 0.36, spd: 0.04, alt: false },
   ];
   const mistSprites: Array<{ sprite: THREE.Sprite; mat: THREE.SpriteMaterial; baseX: number; spd: number }> = [];
   for (const cfg of mistConfigs) {
     const mat = new THREE.SpriteMaterial({
-      map: mistTex,
+      map: cfg.alt ? mistTexB : mistTexA,
       transparent: true,
       opacity: cfg.op,
       depthWrite: false,
@@ -292,7 +318,8 @@ export function createS1SliceScene(seed = 20261206): S1SliceScene {
       boat.dispose();
       rainChain.dispose();
       imagery.dispose();
-      mistTex.dispose();
+      mistTexA.dispose();
+      mistTexB.dispose();
       for (const m of mistSprites) m.mat.dispose();
     },
   };

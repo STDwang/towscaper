@@ -12,6 +12,8 @@ export interface PlumTreeOptions {
   detailLevel?: 'full' | 'reduced';
   /** 是否为前景框景专用单主干横枝（用于 S1/S4 镜头边缘斜探） */
   foregroundBough?: boolean;
+  /** 花朵缩放倍率（默认 0.72，贴近 r01 繁密细碎小花比例） */
+  flowerScale?: number;
 }
 
 export interface PlumTreeInstance {
@@ -321,6 +323,7 @@ export function createPlumTree(seed: number, options?: PlumTreeOptions): PlumTre
   const leanStrength = options?.leanStrength ?? 0.55;
   const reduced = options?.detailLevel === 'reduced';
   const fgBough = options?.foregroundBough ?? false;
+  const flowerScale = options?.flowerScale ?? 0.72;
 
   const group = new THREE.Group();
   group.name = `PlumTree_${seed}`;
@@ -377,7 +380,18 @@ export function createPlumTree(seed: number, options?: PlumTreeOptions): PlumTre
           (level === 2 && s >= 2 && (!reduced || s % 2 === 0)));
 
       if (shouldSpawnChild) {
-        const childCount = level === 0 ? (s === segSteps ? 3 : 1) : level === 1 ? (rand() > 0.45 ? 2 : 1) : 1;
+        const childCount =
+          level === 0
+            ? s === segSteps
+              ? 3
+              : 1
+            : level === 1
+              ? rand() > 0.32
+                ? 2
+                : 1
+              : !reduced && rand() > 0.48
+                ? 2
+                : 1;
         for (let c = 0; c < childCount; c++) {
           const sideSign = (s + c) % 2 === 0 ? 1 : -1;
           const spreadAngle = sideSign * (0.55 + rand() * 0.75);
@@ -387,25 +401,25 @@ export function createPlumTree(seed: number, options?: PlumTreeOptions): PlumTre
 
           const childLen = length * (level === 0 ? 0.68 : level === 1 ? 0.66 : 0.62) * (0.78 + rand() * 0.44);
           const parentRAtS = THREE.MathUtils.lerp(rStart, rStart * 0.42, frac);
-          growBranch(cur.clone(), childDir, childLen, parentRAtS * 0.72, level + 1);
+          growBranch(cur.clone(), childDir, childLen, parentRAtS * 0.68, level + 1);
         }
       }
 
-      // 末梢细枝与二级/三级枝节点疏密不均附着梅花与花苞（对标 r06）
+      // 末梢细枝与二级/三级枝节点疏密不均附着细碎梅花与花苞（对标 r01 / r06）
       if (level >= 2 && s >= 1) {
-        const clusterProb = level === 3 ? (reduced ? 0.55 : 0.88) : reduced ? 0.22 : 0.42;
+        const clusterProb = level === 3 ? (reduced ? 0.6 : 0.92) : reduced ? 0.28 : 0.52;
         if (rand() < clusterProb) {
-          const countInCluster = level === 3 ? 2 + Math.floor(rand() * 3) : 1 + Math.floor(rand() * 2);
+          const countInCluster = level === 3 ? 3 + Math.floor(rand() * 3) : 2 + Math.floor(rand() * 2);
           for (let f = 0; f < countInCluster; f++) {
-            const along = (rand() - 0.5) * stepLen * 0.7;
+            const along = (rand() - 0.5) * stepLen * 0.75;
             const radial = new THREE.Vector3(rand() - 0.5, rand() - 0.3, rand() - 0.5).normalize();
-            const rOffset = Math.max(0.008, rStart * (1 - frac * 0.6)) + 0.004;
+            const rOffset = Math.max(0.006, rStart * (1 - frac * 0.6)) + 0.003;
             const pos = cur.clone().addScaledVector(dir, along).addScaledVector(radial, rOffset);
             spots.push({
               pos,
               dir: radial,
-              isBud: rand() < 0.46,
-              scale: 0.78 + rand() * 0.52,
+              isBud: rand() < 0.44,
+              scale: (0.72 + rand() * 0.48) * flowerScale,
             });
           }
         }

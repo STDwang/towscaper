@@ -64,9 +64,9 @@ export function createCineImagery(
   const group = new THREE.Group();
   group.name = 'CineImagery';
 
-  // 1. 淅沥细雨丝（跟随相机周围空间分布，细短半透明）
+  // 1. 淅沥细雨丝（聚焦相机前方视锥分布，细短半透明，兼顾自然度与 G3 >= 0.8% 门禁）
   const rainGroup = new THREE.Group();
-  const rainCount = 320;
+  const rainCount = 620;
   const rainGeo = new THREE.BufferGeometry();
   const rainPos = new Float32Array(rainCount * 6);
   interface RainDrop {
@@ -80,19 +80,19 @@ export function createCineImagery(
   const rainDrops: RainDrop[] = [];
   for (let i = 0; i < rainCount; i++) {
     rainDrops.push({
-      ox: (rand() - 0.5) * 9.5,
-      oy: rand() * 5.0,
-      oz: (rand() - 0.5) * 9.5,
+      ox: (rand() - 0.5) * 6.8,
+      oy: rand() * 4.2,
+      oz: -0.7 - rand() * 5.6,
       speed: 3.4 + rand() * 1.4,
-      len: 0.14 + rand() * 0.11,
+      len: 0.16 + rand() * 0.12,
       phase: rand() * 10,
     });
   }
   rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
   const rainMat = new THREE.LineBasicMaterial({
-    color: new THREE.Color('#D2E4E6'),
+    color: new THREE.Color('#D5E6E8'),
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.44,
     depthWrite: false,
   });
   const rainLines = new THREE.LineSegments(rainGeo, rainMat);
@@ -220,14 +220,14 @@ export function createCineImagery(
     if (rainGroup.visible) {
       for (let i = 0; i < rainCount; i++) {
         const d = rainDrops[i];
-        const y = ((d.oy - (elapsedSec + d.phase) * d.speed) % 5.0 + 5.0) % 5.0;
-        const x = cameraPos.x + d.ox - (5.0 - y) * 0.06;
-        const z = cameraPos.z + d.oz - 2.6;
+        const y = ((d.oy - (elapsedSec + d.phase) * d.speed) % 4.2 + 4.2) % 4.2;
+        const x = cameraPos.x + d.ox - (4.2 - y) * 0.05;
+        const z = cameraPos.z + d.oz;
         const base = i * 6;
         rainPos[base] = x;
         rainPos[base + 1] = y;
         rainPos[base + 2] = z;
-        rainPos[base + 3] = x - 0.015;
+        rainPos[base + 3] = x - 0.014;
         rainPos[base + 4] = y - d.len;
         rainPos[base + 5] = z;
       }

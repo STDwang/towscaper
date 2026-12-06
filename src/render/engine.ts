@@ -1725,6 +1725,13 @@ export class JiangnanEngine {
         this.smokeRoot,
         ...this.s1Slice.gtaoIgnoreObjects,
       ]);
+      // S1 镜头浅景深：焦点锁在中景木船（~4.8m），前景雨链与最近梅枝柔和虚化
+      this.cinePost.setDepthOfField({
+        enabled: true,
+        focus: 4.85,
+        aperture: 0.00055,
+        maxblur: 0.009,
+      });
     }
     this.elapsedTime = Math.max(0, tSec);
     this.s1Slice.applyCamera(this.camera, this.elapsedTime);

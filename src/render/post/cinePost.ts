@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
@@ -137,11 +138,18 @@ export const CineGradeShader = {
 export interface CinePostPipeline {
   readonly composer: EffectComposer;
   readonly gtaoPass: GTAOPass;
+  readonly bokehPass: BokehPass;
   readonly bloomPass: UnrealBloomPass;
   readonly gradePass: ShaderPass;
   readonly smaaPass: SMAAPass;
-  /** 指定不参与 GTAO GBuffer 深度/法线计算的透明大气对象（防止雾片/雨丝产生矩形 AO 阴影） */
+  /** 指定不参与 GTAO/Bokeh 深度 GBuffer 计算的透明大气对象（防止雾片/雨丝产生阴影或深度误虚化） */
   readonly setGtaoIgnoreObjects: (objects: THREE.Object3D[]) => void;
+  readonly setDepthOfField: (params: {
+    enabled: boolean;
+    focus?: number;
+    aperture?: number;
+    maxblur?: number;
+  }) => void;
   readonly render: () => void;
   readonly setSize: (width: number, height: number) => void;
   readonly dispose: () => void;
@@ -225,6 +233,31 @@ export function createCinePostPipeline(
   };
   composer.addPass(gtaoPass);
 
+  // 2.5 物理浅景深 BokehPass（默认关闭，按镜头原型开启；同样隔离透明雾片/雨丝防止污染深度）
+  const bokehPass = new BokehPass(scene, camera, {
+    focus: 4.9,
+    aperture: 0.0005,
+    maxblur: 0.0085,
+  });
+  bokehPass.enabled = false;
+  const origBokehRender = bokehPass.render.bind(bokehPass);
+  bokehPass.render = (ren, writeBuffer, readBuffer, deltaTime, maskActive) => {
+    const saved: Array<{ obj: THREE.Object3D; vis: boolean }> = [];
+    for (let i = 0; i < gtaoIgnoreList.length; i++) {
+      const obj = gtaoIgnoreList[i];
+      saved.push({ obj, vis: obj.visible });
+      obj.visible = false;
+    }
+    try {
+      origBokehRender(ren, writeBuffer, readBuffer, deltaTime, maskActive);
+    } finally {
+      for (let i = 0; i < saved.length; i++) {
+        saved[i].obj.visible = saved[i].vis;
+      }
+    }
+  };
+  composer.addPass(bokehPass);
+
   // 3. 高阈值低强度天光柔晕 Bloom（不让墙面发光）
   const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.12, 0.65, 0.92);
   composer.addPass(bloomPass);
@@ -245,11 +278,19 @@ export function createCinePostPipeline(
   return {
     composer,
     gtaoPass,
+    bokehPass,
     bloomPass,
     gradePass,
     smaaPass,
     setGtaoIgnoreObjects: (objects: THREE.Object3D[]) => {
       gtaoIgnoreList = objects;
+    },
+    setDepthOfField: (params) => {
+      bokehPass.enabled = params.enabled && !isSoftwareGl;
+      const u = bokehPass.uniforms as Record<string, { value: number }>;
+      if (params.focus !== undefined && u.focus) u.focus.value = params.focus;
+      if (params.aperture !== undefined && u.aperture) u.aperture.value = params.aperture;
+      if (params.maxblur !== undefined && u.maxblur) u.maxblur.value = params.maxblur;
     },
     render: () => {
       composer.render();
@@ -260,6 +301,7 @@ export function createCinePostPipeline(
     },
     dispose: () => {
       gtaoPass.dispose();
+      bokehPass.dispose();
       bloomPass.dispose();
       gradePass.dispose();
       smaaPass.dispose();
