@@ -1,0 +1,139 @@
+{
+  "version": "1.0.0",
+  "locked_date": "2026-12-06",
+  "theme": "冬末梅花 · 青暮夜雨 · 江南灯火（白膜粉墙黛瓦骨架 + 氛围奇观）",
+  "reference_baseline_files": [
+    "docs/refs/r01_plum_boat_corridor.jpg",
+    "docs/refs/r02_topdown_roof_boat.jpg",
+    "docs/refs/r03_old_plum_fog.jpg",
+    "docs/refs/r04_rain_chain_fog.jpg",
+    "docs/refs/r05_pavilion_fog_boat.jpg",
+    "docs/refs/r06_plum_branch_closeup.jpg",
+    "docs/refs/r07_nanxun_rain_street.jpg",
+    "docs/refs/r08_nanxun_rain_canal.jpg"
+  ],
+  "palette": [
+    "#101C22",
+    "#1E323A",
+    "#365058",
+    "#58777E",
+    "#85A1A5",
+    "#BDC9C8",
+    "#C86B6B",
+    "#E99A52"
+  ],
+  "profiles": {
+    "tour_night_rain": {
+      "description": "入画飞行游览核心画面（冬末梅花 + 青暮夜雨 + 暖灯笼），对标 r01-r08 青灰烟雨实测基线并叠加灯笼点睛",
+      "gates": {
+        "lum_p50": {
+          "min": 0.14,
+          "max": 0.38,
+          "level": "FAIL",
+          "why": "参考图实测中位数 0.323；保持青暮夜雨层次，过暗成死黑、过亮失夜雨感"
+        },
+        "lum_p95": {
+          "min": 0.34,
+          "max": 0.90,
+          "level": "WARN",
+          "why": "保证灯笼暖光与雨雾高光有足够动态范围"
+        },
+        "crush_pct": {
+          "min": 0.0,
+          "max": 12.0,
+          "level": "FAIL",
+          "why": "参考图死黑占比 < 3.7%；禁止夜景糊成一团纯黑"
+        },
+        "clip_hi_pct": {
+          "min": 0.0,
+          "max": 2.5,
+          "level": "FAIL",
+          "why": "禁止 Bloom 过曝导致大面积惨白"
+        },
+        "sat_mean": {
+          "min": 0.16,
+          "max": 0.44,
+          "level": "FAIL",
+          "why": "参考图实测 0.256-0.405；水墨青灰需克制饱和度"
+        },
+        "neon_pct": {
+          "min": 0.0,
+          "max": 0.5,
+          "level": "FAIL",
+          "why": "参考图全为 0.0%；严禁赛博/塑料感荧光高饱和像素"
+        },
+        "shadow_cool": {
+          "min": 0.008,
+          "max": 0.12,
+          "level": "FAIL",
+          "why": "参考图实测 +0.018 至 +0.071；暗部必须偏青冷，不得发脏发棕"
+        },
+        "accent_pct": {
+          "min": 0.6,
+          "max": 14.0,
+          "level": "WARN",
+          "why": "梅红 + 灯笼暖色为画面点睛色，不可缺席也不可喧宾夺主"
+        },
+        "haze": {
+          "min": 0.08,
+          "max": 0.34,
+          "level": "FAIL",
+          "why": "参考图实测中位数 0.191；低于 0.08 缺乏烟雨朦胧感，高于 0.34 糊成灰板"
+        },
+        "detail": {
+          "min": 0.014,
+          "max": 0.12,
+          "level": "FAIL",
+          "why": "低于 0.014 表示雾糊掉了建筑与梅枝轮廓；高于 0.12 表示噪点/锯齿炸裂"
+        },
+        "flat_pct": {
+          "min": 5.0,
+          "max": 72.0,
+          "level": "WARN",
+          "why": "高于 72% 说明白膜大面积死平无纹理或被雾彻底吞没"
+        },
+        "palette_de": {
+          "min": 0.0,
+          "max": 16.0,
+          "level": "WARN",
+          "why": "主色需贴合锁定青暮梅灯色板（CIELAB 加权 ΔE76 ≤ 16）"
+        }
+      }
+    },
+    "build_overview": {
+      "description": "微缩俯视搭建模式（白膜清晰可读、无过浓雾遮挡建造操作）",
+      "gates": {
+        "lum_p50": {
+          "min": 0.18,
+          "max": 0.68,
+          "level": "FAIL",
+          "why": "搭建视图需要清晰辨认地块、屋顶与水岸关系"
+        },
+        "crush_pct": {
+          "min": 0.0,
+          "max": 8.0,
+          "level": "FAIL",
+          "why": "避免暗部死黑看不清搭建格"
+        },
+        "clip_hi_pct": {
+          "min": 0.0,
+          "max": 3.0,
+          "level": "FAIL",
+          "why": "避免粉墙过曝丢失屋檐层次"
+        },
+        "neon_pct": {
+          "min": 0.0,
+          "max": 0.5,
+          "level": "FAIL",
+          "why": "保持克制国风绘本感"
+        },
+        "detail": {
+          "min": 0.018,
+          "max": 0.14,
+          "level": "FAIL",
+          "why": "微缩体块边缘与瓦片纹理必须清晰"
+        }
+      }
+    }
+  }
+}

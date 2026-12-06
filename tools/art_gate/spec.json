@@ -1,0 +1,205 @@
+{
+  "version": "2.0.0",
+  "locked_date": "2026-12-06",
+  "theme": "白昼青灰烟雨 · 冬末红梅（骨架换装实景，无灯笼）",
+  "notes": [
+    "阈值由 docs/refs/r01~r09 实测得出（measure.py 逐图输出），区间 = 参考图实测范围向外放宽约 15%。",
+    "本文件与 docs/refs/ 属于验收基准：禁止与渲染改动放在同一次提交里修改，修改需用户批准（见 docs/01 第 7 节）。",
+    "shots 段的逐镜头覆盖项由 capture.py / measure.py 在 M0 实现；在实现前只有 profiles 段生效。"
+  ],
+  "reference_baseline_files": [
+    "docs/refs/r01_plum_boat_corridor.jpg",
+    "docs/refs/r02_topdown_roof_boat.jpg",
+    "docs/refs/r03_old_plum_fog.jpg",
+    "docs/refs/r04_rain_chain_fog.jpg",
+    "docs/refs/r05_pavilion_fog_boat.jpg",
+    "docs/refs/r06_plum_branch_closeup.jpg",
+    "docs/refs/r07_nanxun_rain_street.jpg",
+    "docs/refs/r08_nanxun_rain_canal.jpg",
+    "docs/refs/r09_huqiu_rain_pavilion.jpg"
+  ],
+  "palette": [
+    "#10181B",
+    "#1F3237",
+    "#35525A",
+    "#557A80",
+    "#86A9AC",
+    "#B7CFCF",
+    "#C9D3D0",
+    "#5C5148",
+    "#8E3D48",
+    "#C9656C"
+  ],
+  "profiles": {
+    "tour_day_mist": {
+      "description": "入画游览全部镜头的统计底线（白昼青灰烟雨）。只拦截翻车，不证明好看。",
+      "gates": {
+        "lum_p5": {
+          "min": 0.0,
+          "max": 0.24,
+          "level": "WARN",
+          "why": "参考图 0.024~0.202；画面必须有暗部锚点（梅干、瓦、船），否则整屏发灰发飘"
+        },
+        "lum_p50": {
+          "min": 0.18,
+          "max": 0.42,
+          "level": "FAIL",
+          "why": "参考图 0.205~0.376；阴天中低调，过亮像晴天，过暗像夜景"
+        },
+        "lum_p95": {
+          "min": 0.34,
+          "max": 0.90,
+          "level": "WARN",
+          "why": "参考图 0.362~0.871；雾天亮部来自天空与雾，不应接近纯白"
+        },
+        "crush_pct": {
+          "min": 0.0,
+          "max": 5.0,
+          "level": "FAIL",
+          "why": "参考图 ≤ 3.68%；暗部必须保留青灰层次"
+        },
+        "clip_hi_pct": {
+          "min": 0.0,
+          "max": 1.5,
+          "level": "FAIL",
+          "why": "参考图 ≤ 1.05%；阴天不允许大面积过曝"
+        },
+        "sat_mean": {
+          "min": 0.22,
+          "max": 0.44,
+          "level": "FAIL",
+          "why": "参考图 0.256~0.405；青色调必须明确，低于下限是灰蒙蒙的平涂"
+        },
+        "neon_pct": {
+          "min": 0.0,
+          "max": 0.3,
+          "level": "FAIL",
+          "why": "参考图全为 0；禁止荧光高饱和像素"
+        },
+        "lantern_pct": {
+          "min": 0.0,
+          "max": 1.5,
+          "level": "WARN",
+          "why": "参考图 ≤ 0.19%；白昼主题无暖色灯火，暖橙像素过多说明色调跑偏"
+        },
+        "shadow_cool": {
+          "min": 0.012,
+          "max": 0.10,
+          "level": "FAIL",
+          "why": "参考图 +0.018~+0.071；暗部必须偏青冷，不得发棕发脏"
+        },
+        "haze": {
+          "min": 0.07,
+          "max": 0.30,
+          "level": "FAIL",
+          "why": "参考图 0.084~0.256；低于下限无雾，高于上限糊成灰板"
+        },
+        "detail": {
+          "min": 0.011,
+          "max": 0.11,
+          "level": "FAIL",
+          "why": "参考图 0.0113~0.0937；过低是雾吞掉了全部轮廓，过高是噪点或锯齿"
+        },
+        "flat_pct": {
+          "min": 2.0,
+          "max": 82.0,
+          "level": "WARN",
+          "why": "参考图 10%~79%；需要留白，但不能整屏死平"
+        },
+        "palette_de": {
+          "min": 0.0,
+          "max": 14.0,
+          "level": "WARN",
+          "why": "主色需贴合锁定色板（CIELAB 加权 ΔE76）"
+        }
+      }
+    },
+    "build_overview": {
+      "description": "搭建模式俯视（素模清晰可读，雾不遮挡操作）",
+      "gates": {
+        "lum_p50": {
+          "min": 0.30,
+          "max": 0.72,
+          "level": "FAIL",
+          "why": "搭建视图需要清晰辨认格子、屋顶与水岸"
+        },
+        "crush_pct": {
+          "min": 0.0,
+          "max": 4.0,
+          "level": "FAIL",
+          "why": "暗部不能死黑"
+        },
+        "clip_hi_pct": {
+          "min": 0.0,
+          "max": 3.0,
+          "level": "FAIL",
+          "why": "素模墙面不能过曝丢失檐口层次"
+        },
+        "neon_pct": {
+          "min": 0.0,
+          "max": 0.3,
+          "level": "FAIL",
+          "why": "保持克制"
+        },
+        "detail": {
+          "min": 0.018,
+          "max": 0.14,
+          "level": "FAIL",
+          "why": "体块边缘与屋面线条必须清晰"
+        }
+      }
+    }
+  },
+  "shots": {
+    "S1_plum_boat": {
+      "profile": "tour_day_mist",
+      "refs": ["r01_plum_boat_corridor.jpg"],
+      "overrides": {
+        "plum_pct": { "min": 1.5, "max": 12.0, "level": "FAIL", "why": "r01 实测 5.46%；梅枝是这个镜头的主角" }
+      }
+    },
+    "S2_roof_topdown": {
+      "profile": "tour_day_mist",
+      "refs": ["r02_topdown_roof_boat.jpg"],
+      "overrides": {
+        "plum_pct": { "min": 2.0, "max": 14.0, "level": "FAIL", "why": "r02 实测 10.19%；含水面落花" },
+        "haze": { "min": 0.05, "max": 0.22, "level": "FAIL", "why": "r02 实测 0.084；俯拍镜头雾薄" }
+      }
+    },
+    "S3_old_plum_up": {
+      "profile": "tour_day_mist",
+      "refs": ["r03_old_plum_fog.jpg"],
+      "overrides": {
+        "detail": { "min": 0.045, "max": 0.12, "level": "FAIL", "why": "r03 实测 0.0937；枝干剪影必须细密" },
+        "plum_pct": { "min": 0.1, "max": 8.0, "level": "WARN", "why": "r03 实测 0.13%；花小而疏" }
+      }
+    },
+    "S4_pavilion_fog": {
+      "profile": "tour_day_mist",
+      "refs": ["r05_pavilion_fog_boat.jpg"],
+      "overrides": {
+        "haze": { "min": 0.15, "max": 0.30, "level": "FAIL", "why": "r05 实测 0.22；浓雾镜头" },
+        "plum_pct": { "min": 0.3, "max": 8.0, "level": "WARN", "why": "r05 实测 0.61%" }
+      }
+    },
+    "S5_rain_canal": {
+      "profile": "tour_day_mist",
+      "refs": ["r07_nanxun_rain_street.jpg", "r08_nanxun_rain_canal.jpg"],
+      "overrides": {
+        "haze": { "min": 0.15, "max": 0.30, "level": "FAIL", "why": "r07/r08 实测 0.239/0.256" },
+        "min_custom_area_pct": { "min": 18.0, "level": "FAIL", "why": "这是展示玩家作品的镜头，玩家建筑可见像素占比下限（ID 缓冲统计）" }
+      }
+    },
+    "S6_eave_rain_chain": {
+      "profile": "tour_day_mist",
+      "refs": ["r04_rain_chain_fog.jpg", "r06_plum_branch_closeup.jpg"],
+      "overrides": {
+        "flat_pct": { "min": 35.0, "max": 85.0, "level": "WARN", "why": "r04/r06 实测 79%/65%；浅景深特写，背景应大面积虚化留白" }
+      }
+    }
+  },
+  "deferred_themes": {
+    "dusk_lantern": "暮色灯火主题（原 v1 的 tour_night_rain），二期再立项，需另找夜景参考图重测基线。v1 规格卡存档于 docs/archive/v1/spec.v1.json。",
+    "dawn_sunbeam": "破晓丁达尔光（r10/r11），二期。"
+  }
+}
