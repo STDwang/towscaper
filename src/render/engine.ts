@@ -63,6 +63,7 @@ import { createCinePostPipeline, type CinePostPipeline } from './post/cinePost';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
+import { createS1SliceScene, type S1SliceScene } from '../tour/s1SliceScene';
 
 export interface EngineOptions {
   /** 可注入的确定性随机源（默认 Math.random） */
@@ -163,6 +164,8 @@ export class JiangnanEngine {
   private manualClock: boolean;
   private detachCaptureBridge: () => void = () => {};
   private viewMode: 'build' | 'tour' = 'build';
+  private activeShot: string | null = null;
+  private s1Slice: S1SliceScene | null = null;
   private lastFrameMs = 0;
   private audio = new JiangnanAudio();
 
@@ -346,7 +349,12 @@ export class JiangnanEngine {
     this.controls.enablePan = false;
     this.controls.rotateSpeed = 0.75;
     this.controls.zoomSpeed = 0.85;
-    this.controls.update();
+    if (this.activeShot === 'S1' && this.s1Slice) {
+      this.s1Slice.update(this.elapsedTime, this.camera.position);
+      this.s1Slice.applyCamera(this.camera, this.elapsedTime);
+    } else {
+      this.controls.update();
+    }
 
     // 4. Procedural Textures, Materials & Shared Geometries
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -1562,7 +1570,12 @@ export class JiangnanEngine {
       }
     }
 
-    this.controls.update();
+    if (this.activeShot === 'S1' && this.s1Slice) {
+      this.s1Slice.update(this.elapsedTime, this.camera.position);
+      this.s1Slice.applyCamera(this.camera, this.elapsedTime);
+    } else {
+      this.controls.update();
+    }
 
     const t0 = performance.now();
     if (this.viewMode === 'tour' && this.cinePost) {
@@ -1633,9 +1646,9 @@ export class JiangnanEngine {
         ]);
       }
 
-      // 切换 AgX 色调映射与阴天中低调曝光
+      // 切换 AgX 色调映射与阴天中低调曝光（锚定 r01~r09 lum_p50 ~ 0.30）
       this.renderer.toneMapping = THREE.AgXToneMapping;
-      this.renderer.toneMappingExposure = 0.48;
+      this.renderer.toneMappingExposure = 0.78;
 
       // 关闭旧版搭建光照、暖阳天空球、镜像模型水面与灯笼/暖光
       this.keyLight.visible = false;
@@ -1663,6 +1676,10 @@ export class JiangnanEngine {
       this.cineWater.setRipplesEnabled(this.imageryFlags.ripples);
     } else {
       // 恢复 build 素模搭建光照、ACESFilmic 与旧版水面/后处理
+      this.activeShot = null;
+      if (this.s1Slice) this.s1Slice.group.visible = false;
+      this.worldGroup.visible = true;
+      this.egretRoot.visible = true;
       this.overcastLighting.disable();
       this.fogLayers.disable();
       this.cineWater.setVisible(false);
@@ -1685,6 +1702,43 @@ export class JiangnanEngine {
   }
 
   /**
+   * 跳转到指定镜头原型（M1 竖切片先实现 S1，M4 扩展至 S1~S6）
+   */
+  public gotoShot(id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6', tSec: number): boolean {
+    if (id !== 'S1') return false;
+    this.setViewMode('tour');
+    if (!this.s1Slice) {
+      this.s1Slice = createS1SliceScene(20261206);
+      this.scene.add(this.s1Slice.group);
+    }
+    this.activeShot = 'S1';
+    this.s1Slice.group.visible = true;
+    this.worldGroup.visible = false;
+    this.egretRoot.visible = false;
+    this.rainLines.visible = false;
+    this.smokeRoot.visible = false;
+    this.waterGridLines.visible = false;
+    if (this.cinePost) {
+      this.cinePost.setGtaoIgnoreObjects([
+        this.fogLayers.group,
+        this.rainLines,
+        this.smokeRoot,
+        ...this.s1Slice.gtaoIgnoreObjects,
+      ]);
+    }
+    this.elapsedTime = Math.max(0, tSec);
+    this.s1Slice.applyCamera(this.camera, this.elapsedTime);
+    this.s1Slice.imagery.setFlags({
+      rain: this.imageryFlags.rain,
+      petals: this.imageryFlags.petals,
+      smoke: this.imageryFlags.smoke,
+    });
+    this.s1Slice.update(this.elapsedTime, this.camera.position);
+    this.stepFrame(0, 0);
+    return true;
+  }
+
+  /**
    * 意象逐项开关（供 G3 意象存在与动态断言调用，正常模式下全部开启）
    */
   public setImagery(
@@ -1692,7 +1746,11 @@ export class JiangnanEngine {
   ): void {
     if (flags.rain !== undefined) {
       this.imageryFlags.rain = flags.rain;
-      if (this.viewMode === 'tour') this.rainLines.visible = flags.rain;
+      if (this.activeShot === 'S1' && this.s1Slice) {
+        this.s1Slice.imagery.setFlags({ rain: flags.rain });
+      } else if (this.viewMode === 'tour') {
+        this.rainLines.visible = flags.rain;
+      }
     }
     if (flags.ripples !== undefined) {
       this.imageryFlags.ripples = flags.ripples;
@@ -1700,14 +1758,20 @@ export class JiangnanEngine {
     }
     if (flags.petals !== undefined) {
       this.imageryFlags.petals = flags.petals;
+      if (this.s1Slice) this.s1Slice.imagery.setFlags({ petals: flags.petals });
     }
     if (flags.fogCards !== undefined) {
       this.imageryFlags.fogCards = flags.fogCards;
       this.fogLayers.fogCards.setVisible(flags.fogCards);
+      if (this.s1Slice) this.s1Slice.setFogCardsVisible(flags.fogCards);
     }
     if (flags.smoke !== undefined) {
       this.imageryFlags.smoke = flags.smoke;
-      if (this.viewMode === 'tour') this.smokeRoot.visible = flags.smoke;
+      if (this.activeShot === 'S1' && this.s1Slice) {
+        this.s1Slice.imagery.setFlags({ smoke: flags.smoke });
+      } else if (this.viewMode === 'tour') {
+        this.smokeRoot.visible = flags.smoke;
+      }
     }
   }
 
@@ -1735,7 +1799,7 @@ export class JiangnanEngine {
     const info = this.renderer.info;
     return {
       mode: this.viewMode,
-      shot: null,
+      shot: this.activeShot,
       camera: {
         pos: [
           Number(this.camera.position.x.toFixed(4)),
@@ -1759,6 +1823,7 @@ export class JiangnanEngine {
   public dispose(): void {
     this.disposed = true;
     this.detachCaptureBridge();
+    this.s1Slice?.dispose();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();

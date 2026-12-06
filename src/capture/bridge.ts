@@ -37,8 +37,13 @@ export interface CaptureBridge {
 }
 
 export interface CaptureHost {
+  ready?: Promise<void>;
   loadIslandByKind(kind: 'demo' | 'random' | 'gallery', seed?: number): void;
   setViewMode(mode: 'build' | 'tour'): void;
+  gotoShot?(id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6', tSec: number): boolean;
+  setImagery?(
+    flags: Partial<Record<'rain' | 'ripples' | 'petals' | 'fogCards' | 'smoke', boolean>>,
+  ): void;
   stepFrame(dtSec: number, blendDt?: number): void;
   getCaptureTelemetry(): CaptureTelemetry;
 }
@@ -63,7 +68,7 @@ export function attachCaptureBridge(host: CaptureHost): () => void {
   if (typeof window === 'undefined') return () => {};
 
   const bridge: CaptureBridge = {
-    ready: Promise.resolve(),
+    ready: host.ready ?? Promise.resolve(),
     loadIsland(kind, seed) {
       host.loadIslandByKind(kind, seed);
     },
@@ -76,15 +81,14 @@ export function attachCaptureBridge(host: CaptureHost): () => void {
     enterTour() {
       host.setViewMode('tour');
     },
-    gotoShot() {
-      // M1/M4 镜头系统接入后实现
-      return false;
+    gotoShot(id, tSec) {
+      return host.gotoShot ? host.gotoShot(id, tSec) : false;
     },
     setLook() {
       // M4 镜头导演接入后实现
     },
-    setImagery() {
-      // M1 意象开关断言接入后实现
+    setImagery(flags) {
+      host.setImagery?.(flags);
     },
     step(dtSec) {
       host.stepFrame(dtSec, dtSec);

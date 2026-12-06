@@ -280,7 +280,7 @@ export function createCineWater(width: number, height: number): CineWaterSystem 
 
         // 雨滴涟漪微弱天光水纹（冷青白，克制不荧光）
         vec3 rippleTint = mix(uFogColor * 1.02, vec3(0.66, 0.80, 0.82), 0.45);
-        col = mix(col, rippleTint, rippleHighlight * 0.48 * (1.0 - smoothstep(16.0, 36.0, camDist)));
+        col = mix(col, rippleTint, rippleHighlight * 0.18 * (1.0 - smoothstep(16.0, 36.0, camDist)));
 
         // 6. 与 fogChunks.ts 同源的指数距离雾 + 贴水高度雾 + 远景无缝消融至 #86A9AC
         float dFog = 1.0 - exp(-uFogDensity * uFogDensity * vViewDepth * vViewDepth);
