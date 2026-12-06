@@ -145,11 +145,22 @@ export function createCineMaterialLibrary(
              mix(cineHash21(i + vec2(0.0, 1.0)), cineHash21(i + vec2(1.0, 1.0)), u.x),
              u.y
            );
+         }
+
+         float cineFbm(vec2 p) {
+           float s = 0.0;
+           float a = 0.5;
+           for (int i = 0; i < 4; i++) {
+             s += a * cineNoise(p);
+             p = p * 2.04 + vec2(17.1, 31.7);
+             a *= 0.5;
+           }
+           return s;
          }`,
       )
       .replace(
         '#include <color_fragment>',
-        `// 拦截默认 vertexColors 直接乘到反照率，改由三通道分别驱动三层做旧遮罩
+        `// 拦截默认 vertexColors 直接乘到反照率，改由三通道 + 世界空间多尺度 Triplanar 做旧驱动
          vec3 maskRGB = vec3(0.0, 0.0, 0.5);
          #if defined( USE_COLOR_ALPHA )
            maskRGB = vColor.rgb;
@@ -160,39 +171,61 @@ export function createCineMaterialLibrary(
          float wallSeed = maskRGB.b * 17.3;
          vec2 wallCoord = vec2(vCineWorldPos.x + vCineWorldPos.z, vCineWorldPos.y);
 
-         // 层 1：墙根向上潮湿发黑 + 贴水青苔（由 touchesGround 写入 R 通道）
-         float rootNoise = cineNoise(wallCoord * vec2(2.8, 3.2) + wallSeed);
-         float rootDamp = clamp(maskRGB.r * (0.72 + rootNoise * 0.55), 0.0, 1.0);
-         float rootMoss = smoothstep(0.58, 0.92, maskRGB.r * (0.55 + rootNoise * 0.72));
+         // 尺度 1：大尺度墙体潮湿起伏与檐下垂流雨渍（参考深海潜水员多尺度 FBM 思路）
+         float macroFbm = cineFbm(wallCoord * vec2(0.85, 0.65) + wallSeed);
+         float streakLow = cineFbm(vec2(wallCoord.x * 5.2 + wallSeed, wallCoord.y * 0.85));
+         float streakHigh = cineNoise(vec2(wallCoord.x * 19.0 - wallSeed, wallCoord.y * 1.9));
+         float rainStreak = clamp(maskRGB.g * 0.85 + 0.25, 0.0, 1.0) * smoothstep(0.42, 0.82, streakLow * 0.65 + streakHigh * 0.35);
 
-         // 层 2：檐口向下竖向雨痕（由 underEave 写入 G 通道）
-         float streakNoise = cineNoise(vec2(wallCoord.x * 11.5 + wallSeed, wallCoord.y * 1.4));
-         float streakFine = cineNoise(vec2(wallCoord.x * 23.0 - wallSeed, wallCoord.y * 2.2));
-         float rainStreak = maskRGB.g * smoothstep(0.36, 0.84, streakNoise * 0.65 + streakFine * 0.35);
+         // 尺度 2：墙根与水线向上潮湿发黑 + 贴水青苔
+         float rootNoise = cineFbm(wallCoord * vec2(2.6, 2.8) + wallSeed);
+         float heightDamp = 1.0 - smoothstep(0.15, 1.15, vCineWorldPos.y);
+         float rootDamp = clamp(max(maskRGB.r, heightDamp * 0.85) * (0.68 + rootNoise * 0.62), 0.0, 1.0);
+         float rootMoss = smoothstep(0.50, 0.84, rootDamp * (0.55 + rootNoise * 0.78));
 
-         // 层 3：随机灰泥剥落与潮湿霉斑
-         float moldMacro = cineNoise(wallCoord * 1.9 + vec2(wallSeed, -wallSeed * 0.7));
-         float moldDetail = cineNoise(wallCoord * 6.5 + wallSeed * 2.1);
-         float peelMask = smoothstep(0.64, 0.88, moldMacro * 0.65 + moldDetail * 0.35);
+         // 尺度 3：灰泥剥落露深灰青砖底色 + 尖锐微裂纹网络（W_DETAIL 裂纹算法）
+         float peelField = cineFbm(wallCoord * 2.3 + vec2(wallSeed, -wallSeed * 0.6));
+         float peelEdge = cineFbm(wallCoord * 7.8 + wallSeed * 1.7);
+         float peelMask = smoothstep(0.58, 0.78, peelField * 0.68 + peelEdge * 0.32);
+         float crackRaw = abs(cineFbm(wallCoord * 5.6 + vec2(3.1, 7.4)) * 2.0 - 1.0);
+         float crackLine = 1.0 - smoothstep(0.0, 0.075, crackRaw);
 
-         // 叠加三层做旧到粉墙基础色
-         vec3 dampCol = vec3(0.24, 0.31, 0.32);
-         vec3 mossCol = vec3(0.14, 0.25, 0.21);
-         vec3 streakCol = vec3(0.38, 0.45, 0.46);
-         vec3 peelCol = vec3(0.46, 0.50, 0.48);
+         // 尺度 4：近景高频细沙砾微斑
+         float microGrain = cineNoise(wallCoord * 36.0 + wallSeed);
 
-         diffuseColor.rgb = mix(diffuseColor.rgb, dampCol, rootDamp * (0.48 + uWetness * 0.24));
-         diffuseColor.rgb = mix(diffuseColor.rgb, mossCol, rootMoss * 0.68);
-         diffuseColor.rgb = mix(diffuseColor.rgb, streakCol, rainStreak * (0.36 + uWetness * 0.20));
-         diffuseColor.rgb = mix(diffuseColor.rgb, peelCol, peelMask * 0.38);
-         // 整体受湿度吸水略微压暗
-         diffuseColor.rgb *= mix(1.0, 0.86, uWetness);`,
+         // 叠加四尺度做旧到粉墙基础色（严格压在青灰烟雨色域内）
+         vec3 dampCol = vec3(0.20, 0.28, 0.30);
+         vec3 mossCol = vec3(0.12, 0.24, 0.20);
+         vec3 streakCol = vec3(0.30, 0.39, 0.41);
+         vec3 brickUnderCol = vec3(0.26, 0.33, 0.35);
+
+         diffuseColor.rgb *= mix(0.86, 1.08, macroFbm);
+         diffuseColor.rgb = mix(diffuseColor.rgb, brickUnderCol, peelMask * 0.56);
+         diffuseColor.rgb = mix(diffuseColor.rgb, dampCol, rootDamp * (0.52 + uWetness * 0.24));
+         diffuseColor.rgb = mix(diffuseColor.rgb, mossCol, rootMoss * 0.74);
+         diffuseColor.rgb = mix(diffuseColor.rgb, streakCol, rainStreak * (0.42 + uWetness * 0.22));
+         diffuseColor.rgb *= (1.0 - crackLine * 0.28);
+         diffuseColor.rgb *= mix(0.95, 1.04, microGrain);
+         diffuseColor.rgb *= mix(1.0, 0.85, uWetness);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         // 潮湿墙根与雨痕处粗糙度更低，带出微弱阴天湿光
-         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.72, uWetness), 0.22, 0.96);`,
+         // 潮湿墙根、雨渍与剥落处呈现真实粗糙度对比（湿痕低粗糙微反光，干粉墙高粗糙哑光）
+         float wetSpot = clamp(rootDamp * 0.8 + rainStreak * 0.55, 0.0, 1.0);
+         roughnessFactor = clamp(roughnessFactor * mix(0.98, 0.42, wetSpot * uWetness) + peelMask * 0.12, 0.20, 0.96);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+         // 屏幕空间微分把剥落边缘、裂纹与潮湿起伏转成实时微法线凹凸（零额外贴图开销）
+         float wallHeightSig = -peelMask * 0.45 - crackLine * 0.35 + rootMoss * 0.28 + microGrain * 0.08;
+         vec3 dPosX = dFdx(vCineWorldPos);
+         vec3 dPosY = dFdy(vCineWorldPos);
+         float dHx = dFdx(wallHeightSig);
+         float dHy = dFdy(wallHeightSig);
+         vec3 bumpPerturb = normalize(normal - (dPosX * dHx + dPosY * dHy) * 1.35);
+         normal = normalize(mix(normal, bumpPerturb, 0.55));`,
       );
   };
 

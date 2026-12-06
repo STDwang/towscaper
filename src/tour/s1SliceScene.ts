@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { coordKey, type VoxelGrid } from '../game/gridLogic';
 import type { IrregularQuadGrid, PaletteId, QuadCell, Vec2 } from '../game/types';
 import { evaluateSkeleton } from '../skeleton/evaluate';
@@ -17,6 +18,7 @@ import { buildCineLook, type CineLookResult } from '../render/looks/cine/buildCi
 
 export interface S1SliceScene {
   group: THREE.Group;
+  ready: Promise<void>;
   imagery: CineImagerySystem;
   gtaoIgnoreObjects: THREE.Object3D[];
   setFogCardsVisible(visible: boolean): void;
@@ -185,11 +187,57 @@ export function createS1SliceScene(seed = 20261206): S1SliceScene {
   const cineLook: CineLookResult = buildCineLook(skeleton, seed);
   group.add(cineLook.group);
 
-  // 2. 左侧岸石 + 临水老梅（扎根左下暗石，繁密细枝与红梅向中上方横斜探出，对标 r01）
+  // 2. 左侧岸石（优先异步加载 Poly Haven CC0 摄影测量扫描青苔石 GLTF，失败安全回退程序化岸石）+ 临水老梅
   const rocks: ShoreRocksProp = createShoreRocks(seed + 11);
   rocks.group.position.set(-2.35, 0.0, 0.85);
   rocks.group.scale.setScalar(1.25);
   group.add(rocks.group);
+
+  const scannedRockGroup = new THREE.Group();
+  scannedRockGroup.name = 'CC0_RockMossSet01';
+  group.add(scannedRockGroup);
+
+  const rockLoader = new GLTFLoader();
+  const rockReady = new Promise<void>((resolve) => {
+    rockLoader.load(
+      '/assets/models/rock_moss_set_01/rock_moss_set_01_1k.gltf',
+      (gltf) => {
+        const rootModel = gltf.scene;
+        rootModel.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+            const mat = obj.material;
+            if (mat instanceof THREE.MeshStandardMaterial) {
+              // 融入阴天雨湿青灰影调，压低粗糙度带出湿石微光
+              mat.color.multiply(new THREE.Color('#7C9799'));
+              mat.roughness = Math.min(mat.roughness, 0.56);
+              mat.needsUpdate = true;
+            }
+          }
+        });
+        // 计算包围盒归一化缩放到合适岸石尺度，摆在左下梅树根部
+        const box = new THREE.Box3().setFromObject(rootModel);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+        const targetSpan = 2.05;
+        rootModel.scale.setScalar(targetSpan / maxDim);
+        const box2 = new THREE.Box3().setFromObject(rootModel);
+        const center2 = new THREE.Vector3();
+        box2.getCenter(center2);
+        rootModel.position.set(-2.22 - center2.x, -box2.min.y - 0.14, 0.92 - center2.z);
+        scannedRockGroup.add(rootModel);
+        rocks.group.visible = false;
+        resolve();
+      },
+      undefined,
+      () => {
+        // 加载失败时保留程序化岸石回退，不阻断渲染
+        resolve();
+      },
+    );
+  });
 
   const plumMain: PlumTreeInstance = createPlumTree(seed + 101, {
     scale: 1.28,
@@ -211,11 +259,11 @@ export function createS1SliceScene(seed = 20261206): S1SliceScene {
   plumFg.group.position.set(-2.15, 1.52, 1.75);
   group.add(plumFg.group);
 
-  // 3. 中景水面木船（小巧斜泊开阔水岸偏中下，拉出清晰水中倒影）
-  const boat: WoodenBoatProp = createWoodenBoat(seed + 303);
+  // 3. 中景水面敞口老木船（对标 r01 无棚木板小舟 + CC0 风化旧木 PBR，斜泊拉出修长倒影）
+  const boat: WoodenBoatProp = createWoodenBoat(seed + 303, true);
   boat.group.position.set(-0.32, 0.015, -0.35);
   boat.group.rotation.y = 0.58;
-  boat.group.scale.setScalar(0.76);
+  boat.group.scale.setScalar(0.84);
   group.add(boat.group);
 
   // 4. 右侧前景暗铜莲花雨链（贴画面右缘 10% 处垂直框景，对标 r01 右侧 & r04）
@@ -301,8 +349,11 @@ export function createS1SliceScene(seed = 20261206): S1SliceScene {
     imagery.update(elapsedSec, cameraPos);
   };
 
+  const ready = Promise.all([cineLook.materials.ready, rockReady]).then(() => undefined);
+
   return {
     group,
+    ready,
     imagery,
     gtaoIgnoreObjects: [mistGroup, ...imagery.gtaoIgnoreObjects],
     setFogCardsVisible(visible: boolean) {

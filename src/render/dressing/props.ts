@@ -61,7 +61,7 @@ export interface ShoreRocksProp {
  * - 舱内深色湿润积水层（低粗糙度反光）
  * - 预留船头/舱内/船尾 14 个落花积落锚点
  */
-export function createWoodenBoat(seed = 2026): WoodenBoatProp {
+export function createWoodenBoat(seed = 2026, openBoat = false): WoodenBoatProp {
   const rand = mulberry32(seed ^ 0x51a7b3);
   const group = new THREE.Group();
   group.name = 'PropWoodenBoat';
@@ -78,12 +78,12 @@ export function createWoodenBoat(seed = 2026): WoodenBoatProp {
 
   const hullMat = track(
     new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#473E36'),
+      color: new THREE.Color('#635648'),
       map: woodDiff,
       normalMap: woodNor,
-      normalScale: new THREE.Vector2(0.95, 0.95),
+      normalScale: new THREE.Vector2(1.25, 1.25),
       roughnessMap: woodRough,
-      roughness: 0.62, // 雨天湿木微反光
+      roughness: 0.58, // 雨天湿木微反光
       metalness: 0.03,
       side: THREE.DoubleSide,
     }),
@@ -192,24 +192,26 @@ export function createWoodenBoat(seed = 2026): WoodenBoatProp {
   puddle.receiveShadow = true;
   group.add(puddle);
 
-  // 4. 经典江南黑乌篷（弧形拱棚 + 4 道竹拱肋）
-  const awningGeo = track(
-    new THREE.CylinderGeometry(0.34, 0.34, 0.92, 16, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
-  );
-  awningGeo.rotateZ(Math.PI / 2);
-  awningGeo.rotateY(Math.PI / 2);
-  const awning = new THREE.Mesh(awningGeo, awningMat);
-  awning.position.set(0, 0.15, -0.06);
-  awning.castShadow = true;
-  awning.receiveShadow = true;
-  group.add(awning);
+  // 4. 经典江南黑乌篷（弧形拱棚 + 4 道竹拱肋；openBoat=true 时隐藏以对标 r01 敞口木舟）
+  if (!openBoat) {
+    const awningGeo = track(
+      new THREE.CylinderGeometry(0.34, 0.34, 0.92, 16, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
+    );
+    awningGeo.rotateZ(Math.PI / 2);
+    awningGeo.rotateY(Math.PI / 2);
+    const awning = new THREE.Mesh(awningGeo, awningMat);
+    awning.position.set(0, 0.15, -0.06);
+    awning.castShadow = true;
+    awning.receiveShadow = true;
+    group.add(awning);
 
-  const ribGeo = track(new THREE.TorusGeometry(0.346, 0.012, 6, 16, Math.PI * 0.88));
-  for (let ri = 0; ri < 4; ri++) {
-    const rib = new THREE.Mesh(ribGeo, hullMat);
-    rib.position.set(0, 0.15, -0.48 + ri * 0.28);
-    rib.rotation.z = Math.PI * 0.06;
-    group.add(rib);
+    const ribGeo = track(new THREE.TorusGeometry(0.346, 0.012, 6, 16, Math.PI * 0.88));
+    for (let ri = 0; ri < 4; ri++) {
+      const rib = new THREE.Mesh(ribGeo, hullMat);
+      rib.position.set(0, 0.15, -0.48 + ri * 0.28);
+      rib.rotation.z = Math.PI * 0.06;
+      group.add(rib);
+    }
   }
 
   // 5. 斜搁在船帮上的老木桨

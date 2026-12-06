@@ -1710,6 +1710,12 @@ export class JiangnanEngine {
     if (!this.s1Slice) {
       this.s1Slice = createS1SliceScene(20261206);
       this.scene.add(this.s1Slice.group);
+      if (typeof window !== 'undefined' && window.__JIANGNAN_CAPTURE__) {
+        window.__JIANGNAN_CAPTURE__.ready = Promise.all([
+          this.ready,
+          this.s1Slice.ready,
+        ]).then(() => undefined);
+      }
     }
     this.activeShot = 'S1';
     this.s1Slice.group.visible = true;

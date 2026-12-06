@@ -60,8 +60,9 @@ def main() -> int:
             page.evaluate("async () => { await window.__JIANGNAN_CAPTURE__.ready; }")
             page.add_style_tag(content="header, nav, button, .pointer-events-none { opacity: 0 !important; }")
 
-            # 主镜头 S1 (t=4.0s)
+            # 主镜头 S1 (t=4.0s)，等待 GLTF 高模与全部 PBR 贴图加载完成
             page.evaluate("() => { window.__JIANGNAN_CAPTURE__.gotoShot('S1', 4.0); }")
+            page.evaluate("async () => { await window.__JIANGNAN_CAPTURE__.ready; }")
             page.wait_for_timeout(450)
             page.evaluate("() => { window.__JIANGNAN_CAPTURE__.step(0.016); }")
             page.screenshot(path=str(shots / "S1_plum_boat.png"))
