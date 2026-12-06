@@ -6,9 +6,12 @@
 
 用法：
   python tools/art_gate/measure.py img1.png [img2.png ...]                 # 逐图输出指标 JSON
-  python tools/art_gate/measure.py --baseline docs/refs/r0[1-8]*.jpg       # 统计参考图基线区间
-  python tools/art_gate/measure.py --gate tools/art_gate/spec.json tour_night_rain shot.png
+  python tools/art_gate/measure.py --baseline docs/refs/r0[1-9]*.jpg       # 统计参考图基线区间
+  python tools/art_gate/measure.py --gate tools/art_gate/spec.json <profile|shot_id> shot.png
+  python tools/art_gate/measure.py --verify-refs tools/art_gate/spec.json  # 对 spec.json 配对参考图逐镜头校验
   python tools/art_gate/measure.py --motion frame_t0.png frame_t1.png      # 两帧动态占比
+  python tools/art_gate/measure.py --ssim img_a.png img_b.png              # 结构相似度（SSIM）
+  python tools/art_gate/measure.py --diff on.png off.png                   # 意象开关差异像素占比
 """
 from __future__ import annotations
 
@@ -183,29 +186,61 @@ def motion(a: str, b: str) -> dict:
     }
 
 
-def baseline(paths: list[str]) -> dict:
-    rows = [measure(p) for p in paths]
-    keys = [k for k, v in rows[0].items() if isinstance(v, (int, float))]
-    out = {"n": len(rows), "files": [r["file"] for r in rows]}
-    for k in keys:
-        vals = np.array([r[k] for r in rows], dtype=float)
-        out[k] = {
-            "min": round(float(vals.min()), 3),
-            "median": round(float(np.median(vals)), 3),
-            "max": round(float(vals.max()), 3),
-        }
-    return out
+def ssim(a: str, b: str) -> dict:
+    im_a = Image.open(a).convert("L")
+    im_b = Image.open(b).convert("L")
+    if im_b.size != im_a.size:
+        im_b = im_b.resize(im_a.size, Image.LANCZOS)
+    x = np.asarray(im_a, dtype=np.float64) / 255.0
+    y = np.asarray(im_b, dtype=np.float64) / 255.0
+    h, w = x.shape
+    h2, w2 = h // 8 * 8, w // 8 * 8
+    tx = x[:h2, :w2].reshape(h2 // 8, 8, w2 // 8, 8)
+    ty = y[:h2, :w2].reshape(h2 // 8, 8, w2 // 8, 8)
+    mu_x, mu_y = tx.mean(axis=(1, 3)), ty.mean(axis=(1, 3))
+    var_x, var_y = tx.var(axis=(1, 3)), ty.var(axis=(1, 3))
+    cov = ((tx - mu_x[:, None, :, None]) * (ty - mu_y[:, None, :, None])).mean(axis=(1, 3))
+    c1, c2 = 0.01 ** 2, 0.03 ** 2
+    val = float((((2 * mu_x * mu_y + c1) * (2 * cov + c2)) / ((mu_x ** 2 + mu_y ** 2 + c1) * (var_x + var_y + c2))).mean())
+    return {"ssim": round(val, 6)}
 
 
-def gate(spec_path: str, profile: str, shots: list[str]) -> int:
-    spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
-    prof = spec["profiles"][profile]
+def imagery_diff(on_path: str, off_path: str, threshold: float = 0.02) -> dict:
+    x = load_rgb(on_path)
+    y = load_rgb(off_path)
+    if x.shape != y.shape:
+        raise ValueError(f"图像尺寸不一致: {x.shape} vs {y.shape}")
+    delta = np.abs(x - y).max(axis=-1)
+    return {
+        "diff_pct": round(float((delta > threshold).mean()) * 100, 2),
+        "mean_delta": round(float(delta.mean()), 4),
+    }
+
+
+def resolve_gates(spec: dict, target: str) -> tuple[dict, list[str] | None, str]:
+    shots_cfg = spec.get("shots", {})
+    if target in shots_cfg:
+        sc = shots_cfg[target]
+        prof_name = sc["profile"]
+        prof = spec["profiles"][prof_name]
+        merged = dict(prof["gates"])
+        for k, v in sc.get("overrides", {}).items():
+            merged[k] = v
+        palette = prof.get("palette", spec.get("palette"))
+        return merged, palette, f"{target}->{prof_name}"
+    prof = spec["profiles"][target]
     palette = prof.get("palette", spec.get("palette"))
+    return prof["gates"], palette, target
+
+
+def gate(spec_path: str, target: str, shots: list[str]) -> int:
+    spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    gates, palette, label = resolve_gates(spec, target)
     worst = 0
     for shot in shots:
         m = measure(shot, palette)
-        print(f"\n== [{profile}] {m['file']}")
-        for key, rule in prof["gates"].items():
+        print(f"\n== [{label}] {m['file']}")
+        for key, rule in gates.items():
             val = m.get(key)
             if val is None:
                 continue
@@ -220,6 +255,19 @@ def gate(spec_path: str, profile: str, shots: list[str]) -> int:
     return worst
 
 
+def verify_refs(spec_path: str) -> int:
+    sp = Path(spec_path).resolve()
+    spec = json.loads(sp.read_text(encoding="utf-8"))
+    refs_dir = sp.parents[2] / "docs" / "refs"
+    worst = 0
+    for shot_id, sc in spec.get("shots", {}).items():
+        ref_files = [str(refs_dir / name) for name in sc.get("refs", [])]
+        if ref_files:
+            worst = max(worst, gate(spec_path, shot_id, ref_files))
+    print("\n全部配对参考图校验总结论：", ["PASS", "WARN", "FAIL"][worst])
+    return worst
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -230,8 +278,16 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[0] == "--gate":
         return gate(argv[1], argv[2], expand(argv[3:]))
+    if argv[0] == "--verify-refs":
+        return verify_refs(argv[1])
     if argv[0] == "--motion":
         print(json.dumps(motion(argv[1], argv[2]), ensure_ascii=False))
+        return 0
+    if argv[0] == "--ssim":
+        print(json.dumps(ssim(argv[1], argv[2]), ensure_ascii=False))
+        return 0
+    if argv[0] == "--diff":
+        print(json.dumps(imagery_diff(argv[1], argv[2]), ensure_ascii=False))
         return 0
     for p in expand(argv):
         print(json.dumps(measure(p), ensure_ascii=False))
