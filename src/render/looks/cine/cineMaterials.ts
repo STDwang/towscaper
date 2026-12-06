@@ -1,0 +1,407 @@
+import * as THREE from 'three';
+
+import plasterDiffUrl from '../../../../assets/textures/cine/plaster_grey_04_diff_1k.jpg?url';
+import plasterNorUrl from '../../../../assets/textures/cine/plaster_grey_04_nor_gl_1k.jpg?url';
+import plasterRoughUrl from '../../../../assets/textures/cine/plaster_grey_04_rough_1k.jpg?url';
+
+import woodDiffUrl from '../../../../assets/textures/cine/weathered_brown_planks_diff_1k.jpg?url';
+import woodNorUrl from '../../../../assets/textures/cine/weathered_brown_planks_nor_gl_1k.jpg?url';
+import woodRoughUrl from '../../../../assets/textures/cine/weathered_brown_planks_rough_1k.jpg?url';
+
+import stoneDiffUrl from '../../../../assets/textures/cine/cobblestone_05_diff_1k.jpg?url';
+import stoneNorUrl from '../../../../assets/textures/cine/cobblestone_05_nor_gl_1k.jpg?url';
+import stoneRoughUrl from '../../../../assets/textures/cine/cobblestone_05_rough_1k.jpg?url';
+
+export interface CineMaterialLibrary {
+  /** 粉墙（CC0 灰泥打底 + 骨架驱动三层做旧遮罩：墙根潮湿青苔 / 檐口竖向雨痕 / 随机剥落霉斑） */
+  readonly wall: THREE.MeshStandardMaterial;
+  /** 小青瓦（暗青灰湿润微光 + 瓦面苔色变化） */
+  readonly roofTile: THREE.MeshStandardMaterial;
+  /** 旧木（CC0 旧木板，吸水变深质感，用于窗棂、门、檐柱、美人靠、斜撑） */
+  readonly oldWood: THREE.MeshStandardMaterial;
+  /** 石驳岸与石台基（CC0 青灰石块 + 水线深色湿痕与青苔） */
+  readonly stone: THREE.MeshStandardMaterial;
+  /** 阴天室内暗窗/窗纸（深青灰微反光，绝不发光） */
+  readonly windowDark: THREE.MeshStandardMaterial;
+  /** 全部 CC0 贴图加载就绪的 Promise */
+  readonly ready: Promise<void>;
+  /** 动态调节全材质湿度（0=干燥，1=大雨湿透），同步压暗基础色并降低粗糙度 */
+  readonly setWetness: (wetness: number) => void;
+  /** 释放材质与贴图 GPU 资源 */
+  readonly dispose: () => void;
+}
+
+interface TextureTriplet {
+  diff: THREE.Texture;
+  nor: THREE.Texture;
+  rough: THREE.Texture;
+  ready: Promise<void>;
+}
+
+function loadPbrTriplet(
+  loader: THREE.TextureLoader,
+  diffUrl: string,
+  norUrl: string,
+  roughUrl: string,
+  repeatX: number,
+  repeatY: number,
+  maxAnisotropy: number,
+): TextureTriplet {
+  const pending: Array<Promise<void>> = [];
+
+  const loadOne = (url: string, isColor: boolean): THREE.Texture => {
+    let resolveFn!: () => void;
+    pending.push(new Promise<void>((res) => (resolveFn = res)));
+    const tex = loader.load(
+      url,
+      () => resolveFn(),
+      undefined,
+      () => resolveFn(),
+    );
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    return tex;
+  };
+
+  const diff = loadOne(diffUrl, true);
+  const nor = loadOne(norUrl, false);
+  const rough = loadOne(roughUrl, false);
+
+  return {
+    diff,
+    nor,
+    rough,
+    ready: Promise.all(pending).then(() => undefined),
+  };
+}
+
+/**
+ * 构建 T1.4 实景外观受「湿度」驱动的 PBR 材质库：
+ * - 复用 Poly Haven CC0 1K 灰泥、旧木板、青石贴图（全部登记于 assets/LICENSES.md）
+ * - 粉墙通过顶点色 (R=墙根潮湿, G=檐下雨痕, B=随机种子) 驱动三层程序化做旧遮罩
+ * - 小青瓦与石驳岸通过世界坐标程序化叠加水线湿痕与青苔变化
+ * - 严禁任何发光窗、暖色高光或低面数塑料色块
+ */
+export function createCineMaterialLibrary(
+  initialWetness = 0.78,
+  maxAnisotropy = 4,
+): CineMaterialLibrary {
+  const loader = new THREE.TextureLoader();
+  const wetnessUniform = { value: THREE.MathUtils.clamp(initialWetness, 0, 1) };
+
+  const plaster = loadPbrTriplet(loader, plasterDiffUrl, plasterNorUrl, plasterRoughUrl, 1.0, 1.0, maxAnisotropy);
+  const wood = loadPbrTriplet(loader, woodDiffUrl, woodNorUrl, woodRoughUrl, 1.2, 1.2, maxAnisotropy);
+  const stoneTex = loadPbrTriplet(loader, stoneDiffUrl, stoneNorUrl, stoneRoughUrl, 1.2, 1.2, maxAnisotropy);
+
+  // 1. 粉墙：CC0 灰泥打底 #C9D3D0 + 三层做旧遮罩（墙根潮湿发黑青苔 / 檐口竖向雨痕 / 剥落霉斑）
+  const wall = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#C9D3D0'),
+    map: plaster.diff,
+    normalMap: plaster.nor,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: plaster.rough,
+    roughness: 0.92,
+    metalness: 0.02,
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  });
+
+  wall.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vCineWorldPos;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vCineWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uWetness;
+         varying vec3 vCineWorldPos;
+
+         float cineHash21(vec2 p) {
+           p = fract(p * vec2(127.1, 311.7));
+           p += dot(p, p + 34.53);
+           return fract(p.x * p.y);
+         }
+
+         float cineNoise(vec2 p) {
+           vec2 i = floor(p);
+           vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(
+             mix(cineHash21(i), cineHash21(i + vec2(1.0, 0.0)), u.x),
+             mix(cineHash21(i + vec2(0.0, 1.0)), cineHash21(i + vec2(1.0, 1.0)), u.x),
+             u.y
+           );
+         }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `// 拦截默认 vertexColors 直接乘到反照率，改由三通道分别驱动三层做旧遮罩
+         vec3 maskRGB = vec3(0.0, 0.0, 0.5);
+         #if defined( USE_COLOR_ALPHA )
+           maskRGB = vColor.rgb;
+         #elif defined( USE_COLOR )
+           maskRGB = vColor.rgb;
+         #endif
+
+         float wallSeed = maskRGB.b * 17.3;
+         vec2 wallCoord = vec2(vCineWorldPos.x + vCineWorldPos.z, vCineWorldPos.y);
+
+         // 层 1：墙根向上潮湿发黑 + 贴水青苔（由 touchesGround 写入 R 通道）
+         float rootNoise = cineNoise(wallCoord * vec2(2.8, 3.2) + wallSeed);
+         float rootDamp = clamp(maskRGB.r * (0.72 + rootNoise * 0.55), 0.0, 1.0);
+         float rootMoss = smoothstep(0.58, 0.92, maskRGB.r * (0.55 + rootNoise * 0.72));
+
+         // 层 2：檐口向下竖向雨痕（由 underEave 写入 G 通道）
+         float streakNoise = cineNoise(vec2(wallCoord.x * 11.5 + wallSeed, wallCoord.y * 1.4));
+         float streakFine = cineNoise(vec2(wallCoord.x * 23.0 - wallSeed, wallCoord.y * 2.2));
+         float rainStreak = maskRGB.g * smoothstep(0.36, 0.84, streakNoise * 0.65 + streakFine * 0.35);
+
+         // 层 3：随机灰泥剥落与潮湿霉斑
+         float moldMacro = cineNoise(wallCoord * 1.9 + vec2(wallSeed, -wallSeed * 0.7));
+         float moldDetail = cineNoise(wallCoord * 6.5 + wallSeed * 2.1);
+         float peelMask = smoothstep(0.64, 0.88, moldMacro * 0.65 + moldDetail * 0.35);
+
+         // 叠加三层做旧到粉墙基础色
+         vec3 dampCol = vec3(0.24, 0.31, 0.32);
+         vec3 mossCol = vec3(0.14, 0.25, 0.21);
+         vec3 streakCol = vec3(0.38, 0.45, 0.46);
+         vec3 peelCol = vec3(0.46, 0.50, 0.48);
+
+         diffuseColor.rgb = mix(diffuseColor.rgb, dampCol, rootDamp * (0.48 + uWetness * 0.24));
+         diffuseColor.rgb = mix(diffuseColor.rgb, mossCol, rootMoss * 0.68);
+         diffuseColor.rgb = mix(diffuseColor.rgb, streakCol, rainStreak * (0.36 + uWetness * 0.20));
+         diffuseColor.rgb = mix(diffuseColor.rgb, peelCol, peelMask * 0.38);
+         // 整体受湿度吸水略微压暗
+         diffuseColor.rgb *= mix(1.0, 0.86, uWetness);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         // 潮湿墙根与雨痕处粗糙度更低，带出微弱阴天湿光
+         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.72, uWetness), 0.22, 0.96);`,
+      );
+  };
+
+  // 2. 小青瓦：暗青灰 #2C3E44~#35525A，湿润反光 + 瓦面苔色与瓦片微色差
+  const roofTile = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#2E434A'),
+    normalMap: stoneTex.nor,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+    roughnessMap: stoneTex.rough,
+    roughness: 0.68,
+    metalness: 0.06,
+    side: THREE.DoubleSide,
+  });
+
+  roofTile.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vTileWorldPos;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vTileWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uWetness;
+         varying vec3 vTileWorldPos;
+
+         float tileHash(vec2 p) {
+           p = fract(p * vec2(127.1, 311.7));
+           p += dot(p, p + 23.14);
+           return fract(p.x * p.y);
+         }
+
+         float tileNoise(vec2 p) {
+           vec2 i = floor(p);
+           vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(
+             mix(tileHash(i), tileHash(i + vec2(1.0, 0.0)), u.x),
+             mix(tileHash(i + vec2(0.0, 1.0)), tileHash(i + vec2(1.0, 1.0)), u.x),
+             u.y
+           );
+         }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         float nTile = tileNoise(vTileWorldPos.xz * 4.5);
+         float nMoss = tileNoise(vTileWorldPos.xz * 2.1 + vec2(7.3, 4.1));
+         // 单片小青瓦之间的明暗色差
+         diffuseColor.rgb *= mix(0.82, 1.14, nTile);
+         // 瓦缝与阴面苔色微变
+         float mossAmt = smoothstep(0.62, 0.90, nMoss) * 0.42;
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.24, 0.21), mossAmt);
+         // 湿度吸水变深
+         diffuseColor.rgb *= mix(1.0, 0.76, uWetness);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         // 雨天湿瓦表面低粗糙度微反光（0.26~0.52），呈现阴天湿润质感
+         roughnessFactor = clamp(roughnessFactor * mix(0.95, 0.44, uWetness), 0.24, 0.85);`,
+      );
+  };
+
+  // 3. 旧木：CC0 旧木板 #5C5148，吸水后更深沉
+  const oldWood = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#6D6056'),
+    map: wood.diff,
+    normalMap: wood.nor,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughnessMap: wood.rough,
+    roughness: 0.84,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+
+  oldWood.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uWetness;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         diffuseColor.rgb *= mix(1.0, 0.68, uWetness);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.58, uWetness), 0.28, 0.92);`,
+      );
+  };
+
+  // 4. 石驳岸与石台基：CC0 青灰石块 + 水线深色湿痕与青苔
+  const stone = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#6A7B7E'),
+    map: stoneTex.diff,
+    normalMap: stoneTex.nor,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: stoneTex.rough,
+    roughness: 0.88,
+    metalness: 0.03,
+    side: THREE.DoubleSide,
+  });
+
+  stone.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vStoneWorldPos;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vStoneWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uWetness;
+         varying vec3 vStoneWorldPos;
+
+         float stoneHash(vec2 p) {
+           p = fract(p * vec2(127.1, 311.7));
+           p += dot(p, p + 19.19);
+           return fract(p.x * p.y);
+         }
+         float stoneNoise(vec2 p) {
+           vec2 i = floor(p);
+           vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(
+             mix(stoneHash(i), stoneHash(i + vec2(1.0, 0.0)), u.x),
+             mix(stoneHash(i + vec2(0.0, 1.0)), stoneHash(i + vec2(1.0, 1.0)), u.x),
+             u.y
+           );
+         }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         float waterline = 1.0 - smoothstep(-0.02, 0.34, vStoneWorldPos.y);
+         float mossBand = smoothstep(0.06, 0.24, vStoneWorldPos.y) * (1.0 - smoothstep(0.24, 0.44, vStoneWorldPos.y));
+         float mn = stoneNoise(vStoneWorldPos.xz * 3.4 + vStoneWorldPos.y * 2.0);
+         // 水线深色水渍
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.14, 0.16), waterline * 0.72);
+         // 潮湿带青苔
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.26, 0.21), mossBand * smoothstep(0.38, 0.78, mn) * 0.65);
+         diffuseColor.rgb *= mix(1.0, 0.78, uWetness);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         float wlRough = 1.0 - smoothstep(-0.02, 0.32, vStoneWorldPos.y);
+         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.56, uWetness) * mix(1.0, 0.42, wlRough), 0.18, 0.92);`,
+      );
+  };
+
+  // 5. 阴天暗窗（无暖光，纯暗青灰玻璃与窗内阴影）
+  const windowDark = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#18282D'),
+    roughness: 0.22,
+    metalness: 0.12,
+    side: THREE.DoubleSide,
+  });
+
+  const ready = Promise.all([plaster.ready, wood.ready, stoneTex.ready]).then(() => undefined);
+
+  return {
+    wall,
+    roofTile,
+    oldWood,
+    stone,
+    windowDark,
+    ready,
+    setWetness: (wetness: number) => {
+      wetnessUniform.value = THREE.MathUtils.clamp(wetness, 0, 1);
+    },
+    dispose: () => {
+      plaster.diff.dispose();
+      plaster.nor.dispose();
+      plaster.rough.dispose();
+      wood.diff.dispose();
+      wood.nor.dispose();
+      wood.rough.dispose();
+      stoneTex.diff.dispose();
+      stoneTex.nor.dispose();
+      stoneTex.rough.dispose();
+      wall.dispose();
+      roofTile.dispose();
+      oldWood.dispose();
+      stone.dispose();
+      windowDark.dispose();
+    },
+  };
+}
