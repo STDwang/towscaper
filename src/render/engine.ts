@@ -55,6 +55,8 @@ import {
   type RippledWaterSystem,
 } from './env/skyAndWater';
 import { createProceduralTextures, type ProceduralTextures } from './looks/miniature/textures';
+import { createOvercastLightingRig, type OvercastLightingRig } from './env/overcastLighting';
+import { createCinePostPipeline, type CinePostPipeline } from './post/cinePost';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
@@ -167,10 +169,15 @@ export class JiangnanEngine {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
 
-  // GPU-only Post-Processing Pipeline
+  // GPU-only Post-Processing Pipeline (Build) & Cinema Pipeline (Tour T1.1)
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private tiltShiftPass: ShaderPass | null = null;
+  private cinePost: CinePostPipeline | null = null;
+  private buildEnvTexture: THREE.Texture;
+  private overcastLighting: OvercastLightingRig;
+  /** 外部资源（含 CC0 阴天 HDRI）加载完成 Promise */
+  public readonly ready: Promise<void>;
 
   private textures: ProceduralTextures;
   private materials: JiangnanMaterialLibrary;
@@ -293,9 +300,15 @@ export class JiangnanEngine {
     this.scene.fog = this.fog;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.buildEnvTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.buildEnvTexture;
     this.scene.environmentIntensity = 0.36;
     pmrem.dispose();
+
+    // T1.1 Tour 模式阴天光照系统（Poly Haven CC0 阴天 HDRI + 极柔弱冷光）
+    this.overcastLighting = createOvercastLightingRig(this.renderer, this.isSoftwareGl);
+    this.scene.add(this.overcastLighting.group);
+    this.ready = this.overcastLighting.ready;
 
     // 3. Telephoto Miniature Camera (FOV = 30, pitch ~38°, golden 3/4 postcard angle)
     this.camera = new THREE.PerspectiveCamera(30, w / h, 0.5, 190);
@@ -474,6 +487,9 @@ export class JiangnanEngine {
     }
     if (isCaptureMode()) {
       this.detachCaptureBridge = attachCaptureBridge(this);
+      if (typeof window !== 'undefined' && window.__JIANGNAN_CAPTURE__) {
+        window.__JIANGNAN_CAPTURE__.ready = this.ready;
+      }
     }
 
     // 16. Start Render Loop (skip RAF in manualClock / ?capture=1 mode)
@@ -904,6 +920,11 @@ export class JiangnanEngine {
     // 5. Rebuild dynamic chimney smoke & floating night river lanterns
     this.rebuildSmokePuffs(topo.chimneys);
     this.rebuildRiverLanterns();
+    if (this.viewMode === 'tour') {
+      this.setLanternMeshesVisible(false);
+      this.riverLanternRoot.visible = false;
+      this.skyLanternRoot.visible = false;
+    }
 
     // 6. Position warm golden night PointLights over active island clusters
     for (let i = 0; i < this.nightLights.length; i++) {
@@ -1207,6 +1228,9 @@ export class JiangnanEngine {
     if (this.composer) {
       this.composer.setSize(w, h);
     }
+    if (this.cinePost) {
+      this.cinePost.setSize(w, h);
+    }
     if (this.tiltShiftPass) {
       this.tiltShiftPass.uniforms.uResolution.value.set(w, h);
     }
@@ -1237,6 +1261,23 @@ export class JiangnanEngine {
   }
 
   private updateAtmosphereBlend(blendDt: number): void {
+    // T1.1 tour 模式锁定为白昼青灰烟雨，严禁旧版昼夜光照与暖色灯火覆盖
+    if (this.viewMode === 'tour') {
+      this.waterSystem.update(0, this.elapsedTime);
+      this.materials.updateAtmosphere(0, this.elapsedTime);
+      this.materials.lantern.emissiveIntensity = 0;
+      this.materials.windowPaper.emissiveIntensity = 0;
+      for (let i = 0; i < this.nightLights.length; i++) {
+        this.nightLights[i].intensity = 0;
+      }
+      this.rainLines.visible = true;
+      this.rainMat.opacity = 0.24;
+      this.smokeRoot.visible = true;
+      this.skyLanternRoot.visible = false;
+      this.riverLanternRoot.visible = false;
+      return;
+    }
+
     const target = this.atmosphere === 'lantern' ? 1 : 0;
     const diff = target - this.nightFactor;
     if (Math.abs(diff) > 0.002) {
@@ -1490,7 +1531,9 @@ export class JiangnanEngine {
     this.controls.update();
 
     const t0 = performance.now();
-    if (this.composer) {
+    if (this.viewMode === 'tour' && this.cinePost) {
+      this.cinePost.render();
+    } else if (this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -1506,8 +1549,81 @@ export class JiangnanEngine {
     this.loadIsland(createDemoIsland(this.quadGrid, this.palette), false);
   }
 
+  private setLanternMeshesVisible(visible: boolean): void {
+    for (const l of this.animatedLanterns) {
+      l.pivot.visible = visible;
+    }
+    const toggleGroup = (root: THREE.Group) => {
+      root.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh &&
+          (obj.material === this.materials.lantern || obj.material === this.materials.riverLantern)
+        ) {
+          obj.visible = visible;
+        }
+      });
+    };
+    toggleGroup(this.worldGroup);
+    toggleGroup(this.reflectionGroup);
+  }
+
   public setViewMode(mode: 'build' | 'tour'): void {
+    if (this.viewMode === mode && (mode === 'build' || this.cinePost !== null)) {
+      return;
+    }
     this.viewMode = mode;
+
+    if (mode === 'tour') {
+      // 延迟构建 T1.1 电影级后处理管线（4x MSAA + GTAO + Bloom + AgX + 分区调色 + SMAA）
+      if (!this.cinePost) {
+        const w = Math.max(this.container.clientWidth, 1);
+        const h = Math.max(this.container.clientHeight, 1);
+        this.cinePost = createCinePostPipeline(
+          this.renderer,
+          this.scene,
+          this.camera,
+          w,
+          h,
+          { isSoftwareGl: this.isSoftwareGl },
+        );
+      }
+
+      // 切换 AgX 色调映射与阴天中低调曝光
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = 0.68;
+
+      // 关闭旧版搭建光照、暖阳天空球与灯笼/暖光
+      this.keyLight.visible = false;
+      this.hemiLight.visible = false;
+      this.rimLight.visible = false;
+      this.skyDome.mesh.visible = false;
+      this.hoverFrame.visible = false;
+      this.skyLanternRoot.visible = false;
+      this.riverLanternRoot.visible = false;
+      for (const pl of this.nightLights) pl.intensity = 0;
+      this.setLanternMeshesVisible(false);
+      this.materials.lantern.emissiveIntensity = 0;
+      this.materials.windowPaper.emissiveIntensity = 0;
+
+      // 启用 T1.1 CC0 阴天 HDRI + 极柔弱冷光 + 青灰雾
+      this.overcastLighting.enable(this.scene);
+    } else {
+      // 恢复 build 素模搭建光照、ACESFilmic 与旧版后处理
+      this.overcastLighting.disable();
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.12;
+      this.scene.environment = this.buildEnvTexture;
+      this.keyLight.visible = true;
+      this.hemiLight.visible = true;
+      this.rimLight.visible = true;
+      this.skyDome.mesh.visible = true;
+      this.setLanternMeshesVisible(true);
+      this.updateAtmosphereBlend(0);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.__JIANGNAN_RENDER_HASH__ = this.computeRenderParamsHash();
+    }
   }
 
   private computeRenderParamsHash(): string {
@@ -1564,6 +1680,9 @@ export class JiangnanEngine {
     this.unbindEvents();
     this.controls.dispose();
     this.composer?.dispose();
+    this.cinePost?.dispose();
+    this.overcastLighting.dispose();
+    this.buildEnvTexture.dispose();
     for (const g of this.worldDisposables) g.dispose();
     for (const g of this.proxyDisposables) g.dispose();
     this.proxyMat.dispose();

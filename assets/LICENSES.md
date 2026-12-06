@@ -4,4 +4,4 @@
 
 | 文件路径 | 名称 | 来源 URL | 授权 | SHA-256 | 登记日期 |
 |---|---|---|---|---|---|
-| （暂无外部素材） | — | — | — | — | 2026-12-06 |
+| `assets/hdri/overcast_soil_puresky_1k.hdr` | Overcast Soil (Pure Sky) 1K HDRI | https://polyhaven.com/a/overcast_soil_puresky （直链：`https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/overcast_soil_puresky_1k.hdr`） | CC0 1.0 | `2dbbbbb1323a8e8989db2e8306bd13099b215539e5adba41b85738a250a7904e` | 2026-12-06 |
