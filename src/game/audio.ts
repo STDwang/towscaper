@@ -1,0 +1,204 @@
+/**
+ * Pure Web Audio API pentatonic synthesizer for Pocket Jiangnan.
+ * Zero external audio assets — all wooden chimes, water droplets,
+ * low bubbles, and Guzheng arpeggios are synthesized in real time.
+ */
+
+// Chinese Pentatonic Scale ascending with height y (0..5): C5, D5, E5, G5, A5, C6
+const PENTATONIC_HZ = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+
+export class JiangnanAudio {
+  private ctx: AudioContext | null = null;
+  private muted = false;
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (this.muted) return null;
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    if (!this.ctx) {
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {
+        // Ignore resume failure prior to user gesture
+      });
+    }
+    return this.ctx;
+  }
+
+  /**
+   * Warm wooden marimba + water-droplet "bo" tone pitched on pentatonic scale by height y.
+   */
+  public playPlace(y: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(y)));
+    const freq = PENTATONIC_HZ[idx];
+
+    // 1. Warm wooden marimba body (fundamental sine + soft 2nd harmonic)
+    const osc = ctx.createOscillator();
+    const harm = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const harmGain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq * 0.92, now);
+    osc.frequency.exponentialRampToValueAtTime(freq, now + 0.022);
+
+    harm.type = 'triangle';
+    harm.frequency.setValueAtTime(freq * 2.0, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
+
+    harmGain.gain.setValueAtTime(0.0001, now);
+    harmGain.gain.linearRampToValueAtTime(0.045, now + 0.006);
+    harmGain.gain.exponentialRampToValueAtTime(0.0004, now + 0.14);
+
+    osc.connect(gain);
+    harm.connect(harmGain);
+    gain.connect(ctx.destination);
+    harmGain.connect(ctx.destination);
+
+    osc.start(now);
+    harm.start(now);
+    osc.stop(now + 0.36);
+    harm.stop(now + 0.16);
+
+    // 2. Crisp water-drop "bo" transient (quick upward pitch bend)
+    const drop = ctx.createOscillator();
+    const dropGain = ctx.createGain();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(freq * 0.58, now);
+    drop.frequency.exponentialRampToValueAtTime(freq * 1.18, now + 0.048);
+
+    dropGain.gain.setValueAtTime(0.0001, now);
+    dropGain.gain.linearRampToValueAtTime(0.09, now + 0.01);
+    dropGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.075);
+
+    drop.connect(dropGain);
+    dropGain.connect(ctx.destination);
+    drop.start(now);
+    drop.stop(now + 0.08);
+  }
+
+  /**
+   * Low soft water-bubble sound on demolition.
+   */
+  public playDemolish(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.14);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(520, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  /**
+   * Crisp Guzheng (古筝) pentatonic ascending arpeggio on first wonder unlock.
+   */
+  public playWonderUnlock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1174.66, 1318.51];
+
+    notes.forEach((freq, i) => {
+      const start = now + i * 0.072;
+      const osc = ctx.createOscillator();
+      const over = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      // Plucked string timbre via filtered triangle + sawtooth shimmer
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      // Slight vibrato shimmer on top notes
+      over.type = 'sawtooth';
+      over.frequency.setValueAtTime(freq * 2.002, start);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(freq * 5.5, start);
+      filter.frequency.exponentialRampToValueAtTime(freq * 1.4, start + 0.55);
+
+      const overGain = ctx.createGain();
+      overGain.gain.setValueAtTime(0.16, start);
+      overGain.gain.exponentialRampToValueAtTime(0.001, start + 0.25);
+
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.11, start + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.0006, start + 0.92);
+
+      osc.connect(filter);
+      over.connect(overGain);
+      overGain.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(start);
+      over.start(start);
+      osc.stop(start + 0.96);
+      over.stop(start + 0.3);
+    });
+  }
+
+  /**
+   * Subtle wooden tap for UI toggles.
+   */
+  public playUiTap(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(290, now + 0.045);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.055);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+}
