@@ -1,0 +1,44 @@
+{
+  "console_errors": [],
+  "webgl_warnings": [],
+  "checks": {
+    "capture_demo_blocks": 45,
+    "capture_applyEdits_blocks_after": 52,
+    "capture_applyEdits_increased": true,
+    "capture_gotoShot_S1_ok": true,
+    "capture_build_telemetry": {
+      "mode": "build",
+      "shot": null,
+      "camera": {
+        "pos": [
+          12.6,
+          10.2,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58.9,
+        "pitchDeg": -32.01
+      },
+      "minClearance": 0,
+      "plannedShots": [],
+      "renderParamsHash": "ab04e28c",
+      "drawCalls": 1,
+      "triangles": 1,
+      "textureBytes": 19,
+      "frameMs": 0.8
+    },
+    "render_hash_match": true,
+    "no_lantern_button": true,
+    "hud_buttons_present": true,
+    "move_5px_triggers_add": true,
+    "blocks_base": 45,
+    "blocks_after_5px": 46,
+    "move_8px_does_not_add": true,
+    "blocks_after_8px": 46,
+    "undo_button_works": true,
+    "redo_button_works": true,
+    "clear_and_undo_works": true,
+    "persist_reload_restores": true,
+    "tour_toggle_works": true
+  }
+}
