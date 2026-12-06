@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { HudOverlay } from './components/HudOverlay';
 import {
   WONDER_CATALOG,
-  type AtmosphereMode,
   type PaletteId,
   type ToolMode,
   type WonderId,
@@ -16,7 +15,6 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const photoHintTimerRef = useRef<number | null>(null);
 
-  const [atmosphere, setAtmosphere] = useState<AtmosphereMode>('rain');
   const [palette, setPalette] = useState<PaletteId>('ink');
   const [toolMode, setToolMode] = useState<ToolMode>('build');
   const [muted, setMuted] = useState(false);
@@ -25,6 +23,11 @@ export default function App() {
   const [codexOpen, setCodexOpen] = useState(false);
   const [unlockedWonders, setUnlockedWonders] = useState<WonderId[]>([]);
   const [blockCount, setBlockCount] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
+  const [viewMode, setViewMode] = useState<'build' | 'tour'>('build');
   const [activeToast, setActiveToast] = useState<WonderMeta | null>(null);
 
   // Mount Three.js engine once in isolated sibling ref container so HUD state never rebuilds WebGL
@@ -33,13 +36,32 @@ export default function App() {
     if (!mountEl) return;
 
     document.body.dataset.state = 'playing';
+    document.body.dataset.atmosphere = 'rain';
+    document.body.style.backgroundColor = '#D8E4E6';
 
     const engine = new JiangnanEngine(mountEl, {
-      onStatsChange: ({ blockCount: count, unlockedWonders: wonders }) => {
+      onStatsChange: ({
+        blockCount: count,
+        unlockedWonders: wonders,
+        canUndo: nextCanUndo,
+        canRedo: nextCanRedo,
+        undoCount: nextUndoCount,
+        redoCount: nextRedoCount,
+        viewMode: nextViewMode,
+      }) => {
         setBlockCount(count);
         setUnlockedWonders(wonders);
+        setCanUndo(nextCanUndo);
+        setCanRedo(nextCanRedo);
+        setUndoCount(nextUndoCount);
+        setRedoCount(nextRedoCount);
+        setViewMode(nextViewMode);
         document.body.dataset.blocks = String(count);
         document.body.dataset.wonders = String(wonders.length);
+        document.body.dataset.canUndo = String(nextCanUndo);
+        document.body.dataset.canRedo = String(nextCanRedo);
+        document.body.dataset.undoCount = String(nextUndoCount);
+        document.body.dataset.viewMode = nextViewMode;
       },
       onWonderUnlock: (wonderId, wonders) => {
         setUnlockedWonders(wonders);
@@ -63,19 +85,39 @@ export default function App() {
     };
   }, []);
 
-  // Mirror atmosphere mode to body dataset for clean state & background fallback
-  useEffect(() => {
-    document.body.dataset.atmosphere = atmosphere;
-    document.body.style.backgroundColor = atmosphere === 'lantern' ? '#121C2B' : '#D8E4E6';
-  }, [atmosphere]);
-
-  // Keyboard shortcuts: Escape exits Photo Mode / Codex, B/D switch Build/Demolish, M toggles mute
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Escape, M
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey) {
+        const keyLower = e.key.toLowerCase();
+        if (keyLower === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          if (viewMode === 'build') {
+            engineRef.current?.undo();
+          }
+          return;
+        }
+        if (keyLower === 'y' || (keyLower === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          if (viewMode === 'build') {
+            engineRef.current?.redo();
+          }
+          return;
+        }
+      }
+
       if (e.key === 'Escape') {
         if (photoMode) {
           setPhotoMode(false);
           engineRef.current?.setPhotoMode(false);
+        } else if (viewMode === 'tour') {
+          engineRef.current?.exitTourView();
         } else if (codexOpen) {
           setCodexOpen(false);
         }
@@ -89,12 +131,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [photoMode, codexOpen]);
-
-  const handleToggleAtmosphere = useCallback((mode: AtmosphereMode) => {
-    setAtmosphere(mode);
-    engineRef.current?.setAtmosphere(mode);
-  }, []);
+  }, [photoMode, codexOpen, viewMode]);
 
   const handleSelectPalette = useCallback((next: PaletteId) => {
     setPalette(next);
@@ -131,12 +168,29 @@ export default function App() {
     engineRef.current?.setPhotoMode(false);
   }, []);
 
+  const handleToggleTour = useCallback(() => {
+    setCodexOpen(false);
+    if (viewMode === 'tour') {
+      engineRef.current?.exitTourView();
+    } else {
+      engineRef.current?.enterTourView();
+    }
+  }, [viewMode]);
+
   const handleToggleCodex = useCallback(() => {
     setCodexOpen((prev) => !prev);
   }, []);
 
   const handleCloseCodex = useCallback(() => {
     setCodexOpen(false);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    engineRef.current?.undo();
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    engineRef.current?.redo();
   }, []);
 
   const handleRandomIsland = useCallback(() => {
@@ -158,7 +212,6 @@ export default function App() {
 
       {/* Minimalist Chinese HUD Overlay */}
       <HudOverlay
-        atmosphere={atmosphere}
         palette={palette}
         toolMode={toolMode}
         muted={muted}
@@ -167,15 +220,22 @@ export default function App() {
         codexOpen={codexOpen}
         unlockedWonders={unlockedWonders}
         blockCount={blockCount}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        undoCount={undoCount}
+        redoCount={redoCount}
+        viewMode={viewMode}
         activeToast={activeToast}
-        onToggleAtmosphere={handleToggleAtmosphere}
         onSelectPalette={handleSelectPalette}
         onSelectToolMode={handleSelectToolMode}
         onToggleMute={handleToggleMute}
         onEnterPhotoMode={handleEnterPhotoMode}
         onExitPhotoMode={handleExitPhotoMode}
+        onToggleTour={handleToggleTour}
         onToggleCodex={handleToggleCodex}
         onCloseCodex={handleCloseCodex}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onRandomIsland={handleRandomIsland}
         onClearIsland={handleClearIsland}
       />

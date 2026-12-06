@@ -1,13 +1,15 @@
 import React from 'react';
 import {
+  ArrowLeft,
   BookOpen,
   Camera,
-  CloudRain,
   Eraser,
   Hammer,
+  Mountain,
+  Redo2,
   Shuffle,
-  Sparkles,
   Trash2,
+  Undo2,
   Volume2,
   VolumeX,
   X,
@@ -15,7 +17,6 @@ import {
 import {
   PALETTE_CATALOG,
   WONDER_CATALOG,
-  type AtmosphereMode,
   type PaletteId,
   type ToolMode,
   type WonderId,
@@ -23,7 +24,6 @@ import {
 } from '../game/types';
 
 export interface HudOverlayProps {
-  atmosphere: AtmosphereMode;
   palette: PaletteId;
   toolMode: ToolMode;
   muted: boolean;
@@ -32,15 +32,22 @@ export interface HudOverlayProps {
   codexOpen: boolean;
   unlockedWonders: WonderId[];
   blockCount: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  viewMode: 'build' | 'tour';
   activeToast: WonderMeta | null;
-  onToggleAtmosphere: (mode: AtmosphereMode) => void;
   onSelectPalette: (palette: PaletteId) => void;
   onSelectToolMode: (mode: ToolMode) => void;
   onToggleMute: () => void;
   onEnterPhotoMode: () => void;
   onExitPhotoMode: () => void;
+  onToggleTour: () => void;
   onToggleCodex: () => void;
   onCloseCodex: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onRandomIsland: () => void;
   onClearIsland: () => void;
 }
@@ -48,7 +55,6 @@ export interface HudOverlayProps {
 const PALETTE_LIST: PaletteId[] = ['ink', 'wood', 'slate'];
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
-  atmosphere,
   palette,
   toolMode,
   muted,
@@ -57,27 +63,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   codexOpen,
   unlockedWonders,
   blockCount,
+  canUndo,
+  canRedo,
+  undoCount,
+  redoCount,
+  viewMode,
   activeToast,
-  onToggleAtmosphere,
   onSelectPalette,
   onSelectToolMode,
   onToggleMute,
   onEnterPhotoMode,
   onExitPhotoMode,
+  onToggleTour,
   onToggleCodex,
   onCloseCodex,
+  onUndo,
+  onRedo,
   onRandomIsland,
   onClearIsland,
 }) => {
-  const isNight = atmosphere === 'lantern';
+  const isTour = viewMode === 'tour';
 
-  // Tactile Xuan-paper (day) vs Deep Indigo Ink (night) surfaces — strictly no backdrop-filter over WebGL
-  const surfaceClass = isNight
-    ? 'bg-[#121C2B]/88 text-[#F4EFE6] border border-[#F4EFE6]/16 shadow-[0_8px_28px_rgba(4,9,18,0.45)]'
-    : 'bg-[#F4EFE6]/90 text-[#2E3B44] border border-[#2E3B44]/14 shadow-[0_8px_26px_rgba(46,59,68,0.12)]';
-
-  const subtleDivider = isNight ? 'bg-[#F4EFE6]/14' : 'bg-[#2E3B44]/14';
-  const mutedText = isNight ? 'text-[#B8C4D4]' : 'text-[#5A6B73]';
+  // 白昼青灰烟雨宣纸风格（严格遵循 D2 锁定决策，无 backdrop-filter）
+  const surfaceClass =
+    'bg-[#F4EFE6]/90 text-[#2E3B44] border border-[#2E3B44]/14 shadow-[0_8px_26px_rgba(46,59,68,0.12)]';
+  const subtleDivider = 'bg-[#2E3B44]/14';
+  const mutedText = 'text-[#5A6B73]';
 
   // Pure Photo Mode: 100% unobstructed canvas, tap anywhere to restore
   if (photoMode) {
@@ -107,11 +118,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3.5 sm:p-5">
-      {/* Top Row: Left Brand + Codex Trigger | Right Atmosphere + Audio + Photo */}
+      {/* Top Row: Left Brand + Codex + Live Status | Right Primary Enter-Tour + Audio + Photo */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         {/* Top-Left Cluster */}
         <div className="pointer-events-auto relative flex flex-col items-start gap-2">
-          <div className={`flex items-center gap-2 rounded-full px-2.5 py-1.5 sm:gap-2.5 sm:px-4 sm:py-2 ${surfaceClass}`}>
+          <div
+            className={`flex items-center gap-2 rounded-full px-2.5 py-1.5 sm:gap-2.5 sm:px-4 sm:py-2 ${surfaceClass}`}
+          >
             {/* Hand-carved Vermilion Seal Icon */}
             <span
               aria-hidden="true"
@@ -122,32 +135,47 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <h1 className="font-editorial whitespace-nowrap text-sm font-semibold tracking-[0.1em] sm:text-lg sm:tracking-[0.12em]">
               口袋江南
             </h1>
-            <span aria-hidden="true" className={`h-3.5 w-px shrink-0 sm:h-4 ${subtleDivider}`} />
-            <button
-              type="button"
-              onClick={onToggleCodex}
-              aria-expanded={codexOpen}
-              aria-label={`奇观图鉴，已解锁 ${unlockedWonders.length} / 4`}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-[#C84B31] sm:gap-1.5 sm:px-2 ${
-                codexOpen
-                  ? isNight
-                    ? 'bg-[#FFB85C]/20 text-[#FFD089]'
-                    : 'bg-[#C84B31]/12 text-[#A83822]'
-                  : isNight
-                    ? 'text-[#D6DFEA] hover:bg-[#F4EFE6]/10'
-                    : 'text-[#3B4A54] hover:bg-[#2E3B44]/8'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">奇观图鉴</span>
-              <span className="tabular-nums font-semibold">
-                {unlockedWonders.length}/4
-              </span>
-            </button>
+            {!isTour && (
+              <>
+                <span aria-hidden="true" className={`h-3.5 w-px shrink-0 sm:h-4 ${subtleDivider}`} />
+                <button
+                  type="button"
+                  onClick={onToggleCodex}
+                  aria-expanded={codexOpen}
+                  aria-label={`奇观图鉴，已解锁 ${unlockedWonders.length} / 4`}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-[#C84B31] sm:gap-1.5 sm:px-2 ${
+                    codexOpen
+                      ? 'bg-[#C84B31]/12 text-[#A83822]'
+                      : 'text-[#3B4A54] hover:bg-[#2E3B44]/8'
+                  }`}
+                >
+                  <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">奇观图鉴</span>
+                  <span className="tabular-nums font-semibold">
+                    {unlockedWonders.length}/4
+                  </span>
+                </button>
+                <span aria-hidden="true" className={`hidden h-3.5 w-px shrink-0 sm:block sm:h-4 ${subtleDivider}`} />
+                {/* 实时体素数与撤销状态 */}
+                <div className="hidden items-center gap-2 text-xs text-[#4C5E67] sm:flex">
+                  <span data-testid="voxel-count" className="tabular-nums font-medium">
+                    {blockCount} 块
+                  </span>
+                  <span aria-hidden="true" className="text-[#2E3B44]/25">·</span>
+                  <span
+                    data-testid="undo-status"
+                    className="tabular-nums text-[11px] text-[#5A6B73]"
+                    title={`可撤销 ${undoCount} 步，可重做 ${redoCount} 步`}
+                  >
+                    {canUndo ? `可撤 ${undoCount} 步` : '未改动'}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Expandable Wonder Codex Popover */}
-          {codexOpen && (
+          {!isTour && codexOpen && (
             <div
               role="dialog"
               aria-label="江南奇观图鉴"
@@ -159,16 +187,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     江南奇观图鉴
                   </h2>
                   <p className={`mt-0.5 text-[11px] ${mutedText}`}>
-                    顺水势筑屋，触发拓扑奇景（当前 {blockCount} 栋）
+                    顺水势筑台基与屋宇，触发拓扑奇景（当前 {blockCount} 块）
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={onCloseCodex}
                   aria-label="关闭奇观图鉴"
-                  className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
-                    isNight ? 'hover:bg-[#F4EFE6]/12' : 'hover:bg-[#2E3B44]/10'
-                  }`}
+                  className="flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-[#2E3B44]/10"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -181,22 +207,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     <div
                       key={w.id}
                       className={`flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors ${
-                        isNight
-                          ? unlocked
-                            ? 'bg-[#F4EFE6]/9'
-                            : 'bg-[#F4EFE6]/4 opacity-75'
-                          : unlocked
-                            ? 'bg-[#2E3B44]/6'
-                            : 'bg-[#2E3B44]/3 opacity-75'
+                        unlocked ? 'bg-[#2E3B44]/6' : 'bg-[#2E3B44]/3 opacity-75'
                       }`}
                     >
                       <div
                         className={`font-editorial mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] border text-xs font-semibold tracking-widest ${
                           unlocked
                             ? 'border-[#C84B31] bg-[#C84B31] text-[#FAF6EE]'
-                            : isNight
-                              ? 'border-[#F4EFE6]/20 text-[#9AA8BA]'
-                              : 'border-[#2E3B44]/20 text-[#7A8A91]'
+                            : 'border-[#2E3B44]/20 text-[#7A8A91]'
                         }`}
                       >
                         {w.sealText}
@@ -208,11 +226,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                           </span>
                           <span
                             className={`whitespace-nowrap text-[11px] ${
-                              unlocked
-                                ? isNight
-                                  ? 'text-[#FFB85C]'
-                                  : 'text-[#B4412A]'
-                                : mutedText
+                              unlocked ? 'text-[#B4412A]' : mutedText
                             }`}
                           >
                             {unlocked ? '已点亮' : '未邂逅'}
@@ -230,41 +244,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           )}
         </div>
 
-        {/* Top-Right Cluster: Rain/Lantern Switch, Mute, Photo Mode */}
+        {/* Top-Right Cluster: Primary 入画 / 返回筑屋, Mute, Photo Mode */}
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
-          {/* Atmosphere Segmented Control */}
-          <div
-            role="group"
-            aria-label="氛围切换"
-            className={`flex items-center rounded-full p-0.5 sm:p-1 ${surfaceClass}`}
+          {/* Primary Action: 入画 / 返回筑屋 */}
+          <button
+            type="button"
+            data-testid="btn-tour-toggle"
+            onClick={onToggleTour}
+            aria-pressed={isTour}
+            className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-xs font-semibold tracking-wider transition-colors duration-150 sm:h-10 sm:px-4.5 sm:text-sm ${
+              isTour
+                ? 'border border-[#2E3B44]/20 bg-[#F4EFE6]/95 text-[#2E3B44] shadow-[0_8px_24px_rgba(46,59,68,0.18)] hover:bg-[#FAF6EE]'
+                : 'border border-[#A03520] bg-[#C84B31] text-[#FAF6EE] shadow-[0_8px_24px_rgba(168,56,34,0.28)] hover:bg-[#B4412A]'
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => onToggleAtmosphere('rain')}
-              aria-pressed={!isNight}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 text-xs font-medium transition-colors duration-150 sm:gap-1.5 sm:px-3 ${
-                !isNight
-                  ? 'bg-[#3B4A54] text-[#FAF6EE]'
-                  : 'text-[#B8C4D4] hover:text-[#F4EFE6]'
-              }`}
-            >
-              <CloudRain className="h-3.5 w-3.5 shrink-0" />
-              <span>烟雨</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onToggleAtmosphere('lantern')}
-              aria-pressed={isNight}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 text-xs font-medium transition-colors duration-150 sm:gap-1.5 sm:px-3 ${
-                isNight
-                  ? 'bg-[#C84B31] text-[#FFF4E0]'
-                  : 'text-[#5A6B73] hover:text-[#2E3B44]'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span>灯市</span>
-            </button>
-          </div>
+            {isTour ? (
+              <>
+                <ArrowLeft className="h-4 w-4 shrink-0" />
+                <span>返回筑屋</span>
+              </>
+            ) : (
+              <>
+                <Mountain className="h-4 w-4 shrink-0" />
+                <span>入画</span>
+              </>
+            )}
+          </button>
 
           {/* Mute Toggle */}
           <button
@@ -273,9 +278,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             aria-label={muted ? '取消静音' : '静音'}
             aria-pressed={muted}
             title={muted ? '开启五声音效' : '静音'}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 sm:h-10 sm:w-10 ${surfaceClass} ${
-              isNight ? 'hover:bg-[#1E2C42]' : 'hover:bg-[#FAF6EE]'
-            }`}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 sm:h-10 sm:w-10 ${surfaceClass} hover:bg-[#FAF6EE]`}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -286,9 +289,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             onClick={onEnterPhotoMode}
             aria-label="拍照模式"
             title="隐藏界面，纯净留影"
-            className={`flex h-9 w-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-xs font-medium transition-colors duration-150 sm:h-10 sm:w-auto sm:px-3.5 ${surfaceClass} ${
-              isNight ? 'hover:bg-[#1E2C42]' : 'hover:bg-[#FAF6EE]'
-            }`}
+            className={`flex h-9 w-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-xs font-medium transition-colors duration-150 sm:h-10 sm:w-auto sm:px-3.5 ${surfaceClass} hover:bg-[#FAF6EE]`}
           >
             <Camera className="h-4 w-4 shrink-0" />
             <span className="hidden sm:inline">拍照模式</span>
@@ -297,7 +298,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       </div>
 
       {/* Antique Chinese Vermilion Seal Toast on First Wonder Unlock */}
-      {activeToast && (
+      {!isTour && activeToast && (
         <div
           role="status"
           aria-live="polite"
@@ -317,141 +318,179 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Bottom Center Capsule Control Dock */}
-      <div className="flex flex-col items-center gap-1.5">
-        <div
-          className={`pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-3xl px-2.5 py-2 sm:flex-nowrap sm:gap-2.5 sm:rounded-full sm:px-3.5 ${surfaceClass}`}
-        >
-          {/* 3 Oriental Architectural Palettes */}
-          <div role="group" aria-label="建筑配色" className="flex items-center gap-1">
-            {PALETTE_LIST.map((pid) => {
-              const spec = PALETTE_CATALOG[pid];
-              const active = palette === pid;
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  onClick={() => onSelectPalette(pid)}
-                  aria-pressed={active}
-                  title={spec.name}
-                  className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors duration-150 ${
-                    active
-                      ? isNight
-                        ? 'bg-[#F4EFE6]/18 text-[#FAF6EE]'
-                        : 'bg-[#2E3B44]/12 text-[#1F2A30]'
-                      : isNight
-                        ? 'text-[#B8C4D4] hover:bg-[#F4EFE6]/8'
-                        : 'text-[#5A6B73] hover:bg-[#2E3B44]/6'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`relative flex h-4 w-4 shrink-0 overflow-hidden rounded-full border ${
+      {/* Bottom Center Capsule Control Dock (Build Mode only) */}
+      {!isTour ? (
+        <div className="flex flex-col items-center gap-1.5">
+          <div
+            className={`pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-3xl px-2.5 py-2 sm:flex-nowrap sm:gap-2 sm:rounded-full sm:px-3.5 ${surfaceClass}`}
+          >
+            {/* 3 Oriental Architectural Palettes */}
+            <div role="group" aria-label="建筑配色" className="flex items-center gap-1">
+              {PALETTE_LIST.map((pid) => {
+                const spec = PALETTE_CATALOG[pid];
+                const active = palette === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => onSelectPalette(pid)}
+                    aria-pressed={active}
+                    title={spec.name}
+                    className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors duration-150 ${
                       active
-                        ? 'border-[#C84B31] ring-1 ring-[#C84B31]'
-                        : isNight
-                          ? 'border-[#F4EFE6]/30'
-                          : 'border-[#2E3B44]/25'
+                        ? 'bg-[#2E3B44]/12 text-[#1F2A30]'
+                        : 'text-[#5A6B73] hover:bg-[#2E3B44]/6'
                     }`}
                   >
-                    <span className="h-full w-1/2" style={{ backgroundColor: spec.swatchColors[0] }} />
-                    <span className="h-full w-1/2" style={{ backgroundColor: spec.swatchColors[1] }} />
-                  </span>
-                  <span className="hidden md:inline">{spec.name}</span>
-                </button>
-              );
-            })}
+                    <span
+                      aria-hidden="true"
+                      className={`relative flex h-4 w-4 shrink-0 overflow-hidden rounded-full border ${
+                        active
+                          ? 'border-[#C84B31] ring-1 ring-[#C84B31]'
+                          : 'border-[#2E3B44]/25'
+                      }`}
+                    >
+                      <span
+                        className="h-full w-1/2"
+                        style={{ backgroundColor: spec.swatchColors[0] }}
+                      />
+                      <span
+                        className="h-full w-1/2"
+                        style={{ backgroundColor: spec.swatchColors[1] }}
+                      />
+                    </span>
+                    <span className="hidden md:inline">{spec.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <span
+              aria-hidden="true"
+              className={`hidden h-5 w-px shrink-0 sm:block ${subtleDivider}`}
+            />
+
+            {/* Build / Demolish Segmented Toggle */}
+            <div
+              role="group"
+              aria-label="建造与拆除模式"
+              className="flex items-center rounded-full bg-[#2E3B44]/8 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => onSelectToolMode('build')}
+                aria-pressed={toolMode === 'build'}
+                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs font-medium transition-colors duration-150 ${
+                  toolMode === 'build'
+                    ? 'bg-[#3B4A54] text-[#FAF6EE]'
+                    : 'text-[#4E5E67] hover:text-[#2E3B44]'
+                }`}
+              >
+                <Hammer className="h-3.5 w-3.5 shrink-0" />
+                <span>建造</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectToolMode('demolish')}
+                aria-pressed={toolMode === 'demolish'}
+                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs font-medium transition-colors duration-150 ${
+                  toolMode === 'demolish'
+                    ? 'bg-[#C84B31] text-[#FAF6EE]'
+                    : 'text-[#4E5E67] hover:text-[#2E3B44]'
+                }`}
+              >
+                <Eraser className="h-3.5 w-3.5 shrink-0" />
+                <span>拆除</span>
+              </button>
+            </div>
+
+            <span
+              aria-hidden="true"
+              className={`hidden h-5 w-px shrink-0 sm:block ${subtleDivider}`}
+            />
+
+            {/* Undo / Redo Actions */}
+            <div role="group" aria-label="撤销与重做" className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="btn-undo"
+                onClick={onUndo}
+                disabled={!canUndo}
+                aria-label="撤销"
+                title="撤销 (Ctrl+Z)"
+                className={`flex h-9 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors duration-150 ${
+                  canUndo
+                    ? 'text-[#3B4A54] hover:bg-[#2E3B44]/8'
+                    : 'cursor-not-allowed text-[#5A6B73]/40'
+                }`}
+              >
+                <Undo2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden lg:inline">撤销</span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-redo"
+                onClick={onRedo}
+                disabled={!canRedo}
+                aria-label="重做"
+                title="重做 (Ctrl+Y / Ctrl+Shift+Z)"
+                className={`flex h-9 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors duration-150 ${
+                  canRedo
+                    ? 'text-[#3B4A54] hover:bg-[#2E3B44]/8'
+                    : 'cursor-not-allowed text-[#5A6B73]/40'
+                }`}
+              >
+                <Redo2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden lg:inline">重做</span>
+              </button>
+            </div>
+
+            <span
+              aria-hidden="true"
+              className={`hidden h-5 w-px shrink-0 sm:block ${subtleDivider}`}
+            />
+
+            {/* Random Island & Clear All Actions */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onRandomIsland}
+                aria-label="随机生成新岛屿"
+                title="随机重生成一座江南水乡"
+                className="flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-[#3B4A54] transition-colors duration-150 hover:bg-[#2E3B44]/8 sm:px-3"
+              >
+                <Shuffle className="h-3.5 w-3.5 shrink-0" />
+                <span>随机岛屿</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-clear"
+                onClick={onClearIsland}
+                aria-label="清空"
+                title="清空全部建筑（可撤销）"
+                className="flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-[#5A6B73] transition-colors duration-150 hover:bg-[#C84B31]/12 hover:text-[#A83822] sm:px-3"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>清空</span>
+              </button>
+            </div>
           </div>
 
-          <span aria-hidden="true" className={`hidden h-5 w-px shrink-0 sm:block ${subtleDivider}`} />
-
-          {/* Build / Demolish Segmented Toggle */}
+          {/* Quiet single-line interaction hint below dock on desktop */}
+          <p className="hidden text-[11px] tracking-wide text-[#3B4A54]/70 sm:block">
+            左键点水筑台基与屋宇 · 右键拆除 · 拖拽旋转缩放 · Ctrl+Z 撤销
+          </p>
+        </div>
+      ) : (
+        <div className="flex justify-center">
           <div
-            role="group"
-            aria-label="建造与拆除模式"
-            className={`flex items-center rounded-full p-0.5 ${
-              isNight ? 'bg-[#0B121D]/70' : 'bg-[#2E3B44]/8'
-            }`}
+            className={`pointer-events-none rounded-full px-4 py-1.5 text-xs tracking-wider ${surfaceClass}`}
           >
-            <button
-              type="button"
-              onClick={() => onSelectToolMode('build')}
-              aria-pressed={toolMode === 'build'}
-              className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs font-medium transition-colors duration-150 ${
-                toolMode === 'build'
-                  ? isNight
-                    ? 'bg-[#F4EFE6] text-[#121C2B]'
-                    : 'bg-[#3B4A54] text-[#FAF6EE]'
-                  : isNight
-                    ? 'text-[#B8C4D4] hover:text-[#FAF6EE]'
-                    : 'text-[#4E5E67] hover:text-[#2E3B44]'
-              }`}
-            >
-              <Hammer className="h-3.5 w-3.5 shrink-0" />
-              <span>建造</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectToolMode('demolish')}
-              aria-pressed={toolMode === 'demolish'}
-              className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs font-medium transition-colors duration-150 ${
-                toolMode === 'demolish'
-                  ? 'bg-[#C84B31] text-[#FAF6EE]'
-                  : isNight
-                    ? 'text-[#B8C4D4] hover:text-[#FAF6EE]'
-                    : 'text-[#4E5E67] hover:text-[#2E3B44]'
-              }`}
-            >
-              <Eraser className="h-3.5 w-3.5 shrink-0" />
-              <span>拆除</span>
-            </button>
-          </div>
-
-          <span aria-hidden="true" className={`hidden h-5 w-px shrink-0 sm:block ${subtleDivider}`} />
-
-          {/* Random Island & Clear All Actions */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onRandomIsland}
-              aria-label="随机生成新岛屿"
-              title="随机重生成一座江南岛屿"
-              className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 ${
-                isNight
-                  ? 'text-[#D6DFEA] hover:bg-[#F4EFE6]/10'
-                  : 'text-[#3B4A54] hover:bg-[#2E3B44]/8'
-              }`}
-            >
-              <Shuffle className="h-3.5 w-3.5 shrink-0" />
-              <span>随机岛屿</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClearIsland}
-              aria-label="一键清空"
-              title="清空全部建筑"
-              className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 ${
-                isNight
-                  ? 'text-[#D6DFEA] hover:bg-[#C84B31]/25 hover:text-[#FFD4C9]'
-                  : 'text-[#5A6B73] hover:bg-[#C84B31]/12 hover:text-[#A83822]'
-              }`}
-            >
-              <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              <span>清空</span>
-            </button>
+            烟雨游览 · 按 Esc 或点右上角「返回筑屋」继续搭建
           </div>
         </div>
-
-        {/* Quiet single-line interaction hint below dock on desktop */}
-        <p
-          className={`hidden text-[11px] tracking-wide sm:block ${
-            isNight ? 'text-[#B8C4D4]/75' : 'text-[#3B4A54]/70'
-          }`}
-        >
-          左键点水筑城 · 右键拆除 · 拖拽旋转缩放
-        </p>
-      </div>
+      )}
     </div>
   );
 };

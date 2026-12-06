@@ -7,19 +7,21 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { JiangnanAudio } from '../game/audio';
+import { coordKey, evalSpringScale, type VoxelGrid } from '../game/gridLogic';
+import { VoxelHistory } from '../game/history';
 import {
-  coordKey,
-  createDemoIsland,
-  createRandomIsland,
-  evaluateTopology,
-  evalSpringScale,
-  inBounds,
-  LAYER_HEIGHT,
-  removeVoxel,
-  setVoxel,
-  type VoxelGrid,
-} from '../game/gridLogic';
-import { findQuadAtPoint, generateIrregularQuadGrid } from '../game/quadGrid';
+  createV2DemoIsland,
+  createV2Grid,
+  createV2RandomIsland,
+  V2_DEFAULT_SEED,
+} from '../game/islands';
+import {
+  deserializeIsland,
+  loadIslandFromStorage,
+  saveIslandToStorage,
+  serializeIsland,
+} from '../game/persist';
+import { findQuadAtPoint } from '../game/quadGrid';
 import type {
   AtmosphereMode,
   ChimneySpot,
@@ -27,25 +29,20 @@ import type {
   PaletteId,
   QuadCell,
   ToolMode,
+  VoxelData,
   WonderId,
 } from '../game/types';
-
-interface VoxelCoord {
-  quadId: number;
-  y: number;
-}
+import { PLINTH_HEIGHT, levelBottomY, levelTopY } from '../skeleton/constants';
+import { SkeletonSession, type EditOp } from '../skeleton/incremental';
+import type { Skeleton } from '../skeleton/types';
+import {
+  buildMiniatureLook,
+  type MiniatureLookHandle,
+} from './looks/miniature/buildMiniatureSkeleton';
 import { createMaterialLibrary, type JiangnanMaterialLibrary } from './looks/miniature/materials';
 import {
-  buildCellObject,
-  buildCourtyardWonder,
   buildEgret,
-  buildLanternString,
-  buildWeepingWillow,
   createSharedGeometries,
-  type AnimatedBoat,
-  type AnimatedKoi,
-  type AnimatedLantern,
-  type AnimatedWillow,
   type SharedGeometries,
 } from './looks/miniature/quadBuilders';
 import {
@@ -65,6 +62,24 @@ import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
 import { createS1SliceScene, type S1SliceScene } from '../tour/s1SliceScene';
 
+interface VoxelCoord {
+  quadId: number;
+  y: number;
+}
+
+/** v2 支持第 0 层台基 + 6 层楼，共 7 层（y = 0..6） */
+const V2_MAX_LAYERS = 7;
+
+/** 移动距离严格 < 6px 算点击，>= 6px 算拖动旋转视角（docs/03 第 4 节） */
+const CLICK_DRAG_THRESHOLD_PX = 6;
+
+function voxelLayerYRange(yLayer: number): [number, number] {
+  if (yLayer === 0) {
+    return [0, PLINTH_HEIGHT];
+  }
+  return [levelBottomY(yLayer), levelTopY(yLayer)];
+}
+
 export interface EngineOptions {
   /** 可注入的确定性随机源（默认 Math.random） */
   rand?: RandomSource;
@@ -72,15 +87,27 @@ export interface EngineOptions {
   manualClock?: boolean;
 }
 
-export interface EngineCallbacks {
-  onWonderUnlock: (wonder: WonderId, unlocked: WonderId[]) => void;
-  onStatsChange: (stats: { blockCount: number; unlockedWonders: WonderId[] }) => void;
+export interface EngineStats {
+  blockCount: number;
+  unlockedWonders: WonderId[];
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  viewMode: 'build' | 'tour';
 }
 
-interface PopAnimation {
-  bodyGroup: THREE.Group;
-  roofGroup: THREE.Group;
+export interface EngineCallbacks {
+  onWonderUnlock: (wonder: WonderId, unlocked: WonderId[]) => void;
+  onStatsChange: (stats: EngineStats) => void;
+}
+
+interface PlacementPulse {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  geo: THREE.BufferGeometry;
   elapsed: number;
+  duration: number;
 }
 
 interface WaterRipple {
@@ -135,7 +162,7 @@ interface SmokePuff {
 
 // Reusable scratch colors outside render loop (zero GC)
 const _tmpColor = new THREE.Color();
-const _dayBg = new THREE.Color('#BDD3D6');
+const _dayBg = new THREE.Color('#A9C2C6');
 const _nightBg = new THREE.Color('#121C2B');
 const _daySun = new THREE.Color('#FFF4DD');
 const _nightMoon = new THREE.Color('#7AA2D4');
@@ -234,9 +261,15 @@ export class JiangnanEngine {
   private ripples: WaterRipple[] = [];
   private rippleCursor = 0;
 
-  // Townscaper Irregular Quad World State
+  // Townscaper Irregular Quad World State (v2: 6 环 470 格 + 增量骨架 + 撤销栈)
   private quadGrid: IrregularQuadGrid;
   private grid: VoxelGrid = new Map();
+  private islandSeed = V2_DEFAULT_SEED;
+  private history = new VoxelHistory(256);
+  private skeletonSession!: SkeletonSession;
+  private miniatureLook: MiniatureLookHandle | null = null;
+  private savedBuildCamera: { pos: THREE.Vector3; target: THREE.Vector3; fov: number } | null =
+    null;
   private unlockedWonders = new Set<WonderId>();
   private palette: PaletteId = 'ink';
   private toolMode: ToolMode = 'build';
@@ -249,20 +282,15 @@ export class JiangnanEngine {
   private worldGroup = new THREE.Group();
   private reflectionGroup = new THREE.Group();
   private proxyGroup = new THREE.Group();
-  private waterPickPlane: THREE.Mesh;
+  private waterPickPlane: THREE.Mesh | null = null;
   private hoverFrame: THREE.LineSegments;
   private hoverMat: THREE.LineBasicMaterial;
   private hoverPositions: Float32Array;
 
-  private worldDisposables: THREE.BufferGeometry[] = [];
   private proxyDisposables: THREE.BufferGeometry[] = [];
   private proxyMat = new THREE.MeshBasicMaterial({ visible: false });
 
-  private popAnimations: PopAnimation[] = [];
-  private animatedLanterns: AnimatedLantern[] = [];
-  private animatedBoats: AnimatedBoat[] = [];
-  private animatedKoi: AnimatedKoi[] = [];
-  private animatedWillows: AnimatedWillow[] = [];
+  private placementPulses: PlacementPulse[] = [];
 
   // Interaction
   private raycaster = new THREE.Raycaster();
@@ -298,7 +326,7 @@ export class JiangnanEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.98;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -334,18 +362,18 @@ export class JiangnanEngine {
     this.cineWater = createCineWater(w, h);
     this.scene.add(this.cineWater.mesh);
 
-    // 3. Telephoto Miniature Camera (FOV = 30, pitch ~38°, golden 3/4 postcard angle)
-    this.camera = new THREE.PerspectiveCamera(30, w / h, 0.5, 190);
-    this.camera.position.set(13.6, 10.8, 7.6);
+    // 3. Telephoto Miniature Camera (FOV = 30, 适配 6 环 470 格素模水乡俯视全景)
+    this.camera = new THREE.PerspectiveCamera(30, w / h, 0.5, 220);
+    this.camera.position.set(12.6, 10.2, 7.6);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(-0.25, 0.85, 0.15);
+    this.controls.target.set(0.0, 1.0, 0.0);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
     this.controls.minPolarAngle = 0.28;
     this.controls.maxPolarAngle = Math.PI * 0.44;
-    this.controls.minDistance = 10.2;
-    this.controls.maxDistance = 32;
+    this.controls.minDistance = 8.0;
+    this.controls.maxDistance = 48;
     this.controls.enablePan = false;
     this.controls.rotateSpeed = 0.75;
     this.controls.zoomSpeed = 0.85;
@@ -364,12 +392,12 @@ export class JiangnanEngine {
 
     // 5. Three-Point Oriental Lighting Rig + Local Night PointLights
     this.keyLight = new THREE.DirectionalLight(_daySun, 2.05);
-    this.keyLight.position.set(12, 18, 10);
+    this.keyLight.position.set(14, 22, 12);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 48;
-    const d = 9.2;
+    this.keyLight.shadow.camera.far = 64;
+    const d = 14.0;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -401,19 +429,11 @@ export class JiangnanEngine {
     this.waterSystem = createRippledWaterSystem();
     this.scene.add(this.waterSystem.group);
 
-    // 7. Generate Deterministic Townscaper Irregular Relaxed Quad Grid
-    this.quadGrid = generateIrregularQuadGrid(202605, 3, 1.04);
+    // 7. 生成新版 6 环 470 格不规则四边形水乡网格
+    this.quadGrid = createV2Grid(V2_DEFAULT_SEED);
+    this.islandSeed = V2_DEFAULT_SEED;
     this.rebuildSubtleWaterGrid();
-
-    // Invisible circular water plane for y=0 quad raycasting
-    const pickGeo = new THREE.CircleGeometry(this.quadGrid.radius + 2.2, 48);
-    pickGeo.rotateX(-Math.PI / 2);
-    this.waterPickPlane = new THREE.Mesh(
-      pickGeo,
-      new THREE.MeshBasicMaterial({ visible: false }),
-    );
-    this.waterPickPlane.position.y = 0.002;
-    this.scene.add(this.waterPickPlane);
+    this.rebuildWaterPickPlane();
 
     // Dynamic Irregular-Quad 3D Prism Hover Outline (12 edges = 24 vertices)
     this.hoverPositions = new Float32Array(24 * 3);
@@ -496,8 +516,27 @@ export class JiangnanEngine {
     this.scene.add(this.riverLanternRoot);
     this.scene.add(this.smokeRoot);
 
-    // 12. Load Museum-Grade Pre-Built Starter Demo Island on Irregular Quad Grid
-    this.loadIsland(createDemoIsland(this.quadGrid, this.palette), false);
+    // 12. 加载本地存档（非采样模式）或新版 v2 470 格素模演示岛
+    let initialVoxels: VoxelGrid | null = null;
+    if (!capture) {
+      const saved = loadIslandFromStorage();
+      if (saved) {
+        if (saved.seed !== this.islandSeed) {
+          this.islandSeed = saved.seed;
+          this.quadGrid = createV2Grid(saved.seed);
+          this.rebuildSubtleWaterGrid();
+          this.rebuildWaterPickPlane();
+        }
+        const filtered: VoxelGrid = new Map();
+        for (const [key, voxel] of saved.voxels.entries()) {
+          if (this.inV2Bounds(voxel.quadId, voxel.y)) {
+            filtered.set(key, voxel);
+          }
+        }
+        initialVoxels = filtered;
+      }
+    }
+    this.loadIsland(initialVoxels ?? createV2DemoIsland(this.quadGrid), false);
 
     // 13. GPU-Only Post-Processing (UnrealBloomPass for Night + Tilt-Shift Vignette + OutputPass)
     if (!this.isSoftwareGl) {
@@ -519,6 +558,7 @@ export class JiangnanEngine {
       if (typeof window !== 'undefined' && window.__JIANGNAN_CAPTURE__) {
         window.__JIANGNAN_CAPTURE__.ready = this.ready;
         window.__JIANGNAN_CAPTURE__.setImagery = (flags) => this.setImagery(flags);
+        window.__JIANGNAN_CAPTURE__.applyEdits = (edits) => this.applyCaptureEdits(edits);
       }
     }
 
@@ -769,8 +809,54 @@ export class JiangnanEngine {
     }
   }
 
+  private inV2Bounds(quadId: number, y: number): boolean {
+    return (
+      Number.isInteger(quadId) &&
+      Number.isInteger(y) &&
+      quadId >= 0 &&
+      quadId < this.quadGrid.quads.length &&
+      y >= 0 &&
+      y < V2_MAX_LAYERS
+    );
+  }
+
+  private rebuildWaterPickPlane(): void {
+    if (this.waterPickPlane) {
+      this.scene.remove(this.waterPickPlane);
+      this.waterPickPlane.geometry.dispose();
+      (this.waterPickPlane.material as THREE.Material).dispose();
+      this.waterPickPlane = null;
+    }
+    const pickGeo = new THREE.CircleGeometry(this.quadGrid.radius + 2.2, 48);
+    pickGeo.rotateX(-Math.PI / 2);
+    this.waterPickPlane = new THREE.Mesh(
+      pickGeo,
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    this.waterPickPlane.position.y = 0.002;
+    this.scene.add(this.waterPickPlane);
+  }
+
+  private persistCurrentIsland(): void {
+    if (isCaptureMode()) return;
+    saveIslandToStorage(this.grid, this.islandSeed);
+  }
+
+  private emitStats(unlockedList = Array.from(this.unlockedWonders)): void {
+    this.callbacks.onStatsChange({
+      blockCount: this.grid.size,
+      unlockedWonders: unlockedList,
+      canUndo: this.history.canUndo,
+      canRedo: this.history.canRedo,
+      undoCount: this.history.undoCount,
+      redoCount: this.history.redoCount,
+      viewMode: this.viewMode,
+    });
+  }
+
   /**
    * Builds an exact 6-face non-indexed convex prism BufferGeometry for raycasting an irregular quad voxel.
+   * 高度严格对齐新版 v2 骨架尺度（y=0 为台基 [0, PLINTH_HEIGHT]，y>=1 为楼层 [levelBottomY(y), levelTopY(y)]）。
    * Face index mapping (exact regardless of quad skew):
    *  - 0, 1: Top (+Y) -> stack above (y + 1)
    *  - 2, 3: Bottom (-Y) -> place below (y - 1)
@@ -780,8 +866,7 @@ export class JiangnanEngine {
    *  - 10, 11: Edge 3 -> neighbor quad.edges[3].neighborId
    */
   private createQuadPrismProxyGeo(quad: QuadCell, yLayer: number): THREE.BufferGeometry {
-    const y0 = yLayer * LAYER_HEIGHT;
-    const y1 = y0 + LAYER_HEIGHT;
+    const [y0, y1] = voxelLayerYRange(yLayer);
     const v = quad.verts;
     const pos: number[] = [];
 
@@ -811,6 +896,25 @@ export class JiangnanEngine {
     return geo;
   }
 
+  private spawnPlacementPulse(quad: QuadCell, yLayer: number): void {
+    const [y0, y1] = voxelLayerYRange(yLayer);
+    const cy = (y0 + y1) * 0.5;
+    const geo = this.createQuadPrismProxyGeo(quad, yLayer);
+    geo.translate(-quad.center.x, -cy, -quad.center.z);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xf4efe6,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(quad.center.x, cy, quad.center.z);
+    mesh.scale.setScalar(0.01);
+    mesh.renderOrder = 5;
+    this.scene.add(mesh);
+    this.placementPulses.push({ mesh, mat, geo, elapsed: 0, duration: 0.25 });
+  }
+
   private spawnRipple(wx: number, wz: number, maxScale = 3.2, duration = 0.85): void {
     const r = this.ripples[this.rippleCursor];
     this.rippleCursor = (this.rippleCursor + 1) % RIPPLE_POOL_SIZE;
@@ -824,13 +928,30 @@ export class JiangnanEngine {
     r.mesh.visible = true;
   }
 
-  /**
-   * Rebuilds the 3D Jiangnan town, live planar reflection mirror, living props, and irregular raycast proxies.
-   */
-  private syncWorldFromGrid(animatedKeys: Set<string>, announceNewWonders: boolean): void {
-    const topo = evaluateTopology(this.quadGrid, this.grid);
+  private extractWondersFromSkeleton(skeleton: Skeleton): Set<WonderId> {
+    const active = new Set<WonderId>();
+    if (skeleton.supports.some((s) => s.kind === 'arch_bridge')) {
+      active.add('bridge');
+    }
+    if (skeleton.features.some((f) => f.kind === 'pond')) {
+      active.add('courtyard');
+    }
+    if (skeleton.features.some((f) => f.kind === 'tower')) {
+      active.add('pagoda');
+    }
+    if (skeleton.features.some((f) => f.kind === 'pavilion')) {
+      active.add('pavilion');
+    }
+    return active;
+  }
 
-    // Clear previous built groups & dispose dynamic per-rebuild BufferGeometries cleanly
+  /**
+   * 由当前 SkeletonSession 的最新骨架重建素模外观、倒影镜像、射线拾取代理与氛围挂点。
+   */
+  private rebuildWorldFromSkeleton(announceNewWonders: boolean): void {
+    const skeleton = this.skeletonSession.getSkeleton();
+
+    // 1. 清理上一帧的素模外观与拾取代理
     while (this.worldGroup.children.length > 0) {
       this.worldGroup.remove(this.worldGroup.children[0]);
     }
@@ -840,146 +961,68 @@ export class JiangnanEngine {
     while (this.proxyGroup.children.length > 0) {
       this.proxyGroup.remove(this.proxyGroup.children[0]);
     }
-    for (const g of this.worldDisposables) g.dispose();
+    if (this.miniatureLook) {
+      this.miniatureLook.dispose();
+      this.miniatureLook = null;
+    }
     for (const g of this.proxyDisposables) g.dispose();
-    this.worldDisposables = [];
     this.proxyDisposables = [];
 
-    this.popAnimations = [];
-    this.animatedLanterns = [];
-    this.animatedBoats = [];
-    this.animatedKoi = [];
-    this.animatedWillows = [];
+    // 2. 构建新版 v2 素模外观（按材质合并缓冲，单次重建 < 5ms）
+    this.miniatureLook = buildMiniatureLook(skeleton);
+    this.worldGroup.add(this.miniatureLook.group);
 
-    const lightAnchors: THREE.Vector3[] = [];
-
-    // 1. Build all evaluated solid irregular-quad cells
-    for (const cell of topo.cells) {
-      const wx = cell.quad.center.x;
-      const wy = cell.voxel.y * LAYER_HEIGHT;
-      const wz = cell.quad.center.z;
-
-      const built = buildCellObject(cell, this.geos, this.materials);
-      built.root.position.set(wx, wy, wz);
-      this.worldGroup.add(built.root);
-      this.worldDisposables.push(...built.disposableGeos);
-
-      if (built.lanternPivots.length > 0) {
-        this.animatedLanterns.push(...built.lanternPivots);
-      }
-      if (built.boats.length > 0) {
-        this.animatedBoats.push(...built.boats);
-      }
-
-      // Trigger staggered pop-up book spring animation (50ms roof stagger)
-      if (animatedKeys.has(cell.key)) {
-        built.bodyGroup.scale.setScalar(0.001);
-        built.roofGroup.scale.setScalar(0.001);
-        this.popAnimations.push({
-          bodyGroup: built.bodyGroup,
-          roofGroup: built.roofGroup,
-          elapsed: 0,
-        });
-      }
-
-      // Build exact irregular-quad prism proxy for raycasting
-      const proxyGeo = this.createQuadPrismProxyGeo(cell.quad, cell.voxel.y);
+    // 3. 为每个体素保留透明点击代理网格供精准射线拾取（支持 y = 0..6）
+    for (const voxel of this.grid.values()) {
+      const quad = this.quadGrid.quads[voxel.quadId];
+      if (!quad) continue;
+      const proxyGeo = this.createQuadPrismProxyGeo(quad, voxel.y);
       this.proxyDisposables.push(proxyGeo);
       const proxy = new THREE.Mesh(proxyGeo, this.proxyMat);
-      proxy.userData.coord = { quadId: cell.voxel.quadId, y: cell.voxel.y } as VoxelCoord;
+      proxy.userData.coord = { quadId: voxel.quadId, y: voxel.y } as VoxelCoord;
       this.proxyGroup.add(proxy);
-
-      // Prioritize wonders & waterfront homes for warm golden night point lights
-      if (cell.role === 'pagoda' || cell.role === 'bridge' || cell.role === 'pavilion') {
-        lightAnchors.unshift(new THREE.Vector3(wx, wy + 1.18, wz));
-      } else if (cell.hasRoof && lightAnchors.length < NIGHT_LIGHT_COUNT * 2) {
-        lightAnchors.push(new THREE.Vector3(wx, wy + 0.88, wz));
-      }
     }
 
-    // 2. Build enclosed lotus & koi courtyards (《曲径通幽》)
-    for (const spot of topo.courtyards) {
-      const court = buildCourtyardWonder(spot, this.geos, this.materials);
-      court.root.position.set(spot.quad.center.x, 0, spot.quad.center.z);
-      this.worldGroup.add(court.root);
-      this.animatedKoi.push(...court.koiList);
-    }
-
-    // 3. Living Micro-Storytelling Props: Cross-Canal Lantern Strings & Waterfront Weeping Willows
-    for (const ls of topo.lanternStrings) {
-      const built = buildLanternString(ls, this.geos, this.materials, this.worldDisposables);
-      this.worldGroup.add(built.group);
-      this.animatedLanterns.push(...built.lanterns);
-    }
-
-    for (const wProp of topo.willows) {
-      const built = buildWeepingWillow(wProp, this.geos, this.materials);
-      this.worldGroup.add(built.group);
-      this.animatedWillows.push(built.anim);
-    }
-
-    // 4. Mirror the architectural world into the real-time planar reflection layer beneath the water!
-    // (Skip foam/ripple decals & ink contour wireframes so underwater reflection reads as soft watercolor wash)
-    const mirrorClone = this.worldGroup.clone(true);
-    const toRemove: THREE.Object3D[] = [];
+    // 4. 构建水下平面倒影镜像
+    const mirrorClone = this.miniatureLook.group.clone(true);
     mirrorClone.traverse((obj) => {
-      if (obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
-        toRemove.push(obj);
-        return;
-      }
       if (obj instanceof THREE.Mesh) {
-        if (
-          obj.material === this.materials.shoreFoam ||
-          obj.material === this.materials.shoreRippleOuter ||
-          obj.material === this.materials.stiltRipple ||
-          obj.material === this.materials.contactAo
-        ) {
-          toRemove.push(obj);
-          return;
-        }
         obj.castShadow = false;
         obj.receiveShadow = false;
         obj.renderOrder = 1;
       }
     });
-    for (const rem of toRemove) {
-      rem.parent?.remove(rem);
-    }
     this.reflectionGroup.add(mirrorClone);
 
-    // 5. Rebuild dynamic chimney smoke & floating night river lanterns
-    this.rebuildSmokePuffs(topo.chimneys);
-    this.rebuildRiverLanterns();
+    // 5. 从骨架挂点重建烟囱炊烟（R19）
+    const chimneys: ChimneySpot[] = [];
+    for (let i = 0; i < skeleton.anchors.length; i++) {
+      const a = skeleton.anchors[i];
+      if (a.kind === 'chimney') {
+        chimneys.push({
+          key: `chimney_${i}`,
+          x: a.pos.x,
+          y: a.pos.y,
+          z: a.pos.z,
+        });
+      }
+    }
+    this.rebuildSmokePuffs(chimneys);
 
-    // T1.3 更新岸线深色湿痕距离场（取所有底层水线建筑中心）
+    // 6. 更新岸线深色湿痕距离场（取所有第 0 层台基中心）
     const shoreFootprints: Array<{ x: number; z: number }> = [];
-    for (const cell of topo.cells) {
-      if (cell.voxel.y === 0) {
-        shoreFootprints.push({ x: cell.quad.center.x, z: cell.quad.center.z });
+    for (const plinth of skeleton.plinths) {
+      const q = this.quadGrid.quads[plinth.quadId];
+      if (q) {
+        shoreFootprints.push({ x: q.center.x, z: q.center.z });
       }
     }
     this.cineWater.updateShoreMask(shoreFootprints);
 
-    if (this.viewMode === 'tour') {
-      this.setLanternMeshesVisible(false);
-      this.riverLanternRoot.visible = false;
-      this.skyLanternRoot.visible = false;
-    }
-
-    // 6. Position warm golden night PointLights over active island clusters
-    for (let i = 0; i < this.nightLights.length; i++) {
-      const pl = this.nightLights[i];
-      if (i < lightAnchors.length) {
-        pl.position.copy(lightAnchors[i]);
-        pl.userData.active = true;
-      } else {
-        pl.userData.active = false;
-      }
-    }
-
-    // 7. Track & announce newly discovered wonders
+    // 7. 统计奇观解锁并通知 HUD
+    const activeWonders = this.extractWondersFromSkeleton(skeleton);
     const newlyUnlocked: WonderId[] = [];
-    for (const w of topo.activeWonders) {
+    for (const w of activeWonders) {
       if (!this.unlockedWonders.has(w)) {
         this.unlockedWonders.add(w);
         newlyUnlocked.push(w);
@@ -987,10 +1030,7 @@ export class JiangnanEngine {
     }
 
     const unlockedList = Array.from(this.unlockedWonders);
-    this.callbacks.onStatsChange({
-      blockCount: this.grid.size,
-      unlockedWonders: unlockedList,
-    });
+    this.emitStats(unlockedList);
 
     if (announceNewWonders && newlyUnlocked.length > 0) {
       this.audio.playWonderUnlock();
@@ -1000,11 +1040,14 @@ export class JiangnanEngine {
 
   public loadIsland(newGrid: VoxelGrid, animateAll = true): void {
     this.grid = newGrid;
-    const animKeys = new Set<string>();
-    if (animateAll) {
-      for (const k of this.grid.keys()) animKeys.add(k);
-    }
-    this.syncWorldFromGrid(animKeys, animateAll);
+    const nextRevision = this.skeletonSession ? this.skeletonSession.getSkeleton().revision + 1 : 0;
+    this.skeletonSession = new SkeletonSession(
+      this.quadGrid,
+      this.grid,
+      this.islandSeed,
+      nextRevision,
+    );
+    this.rebuildWorldFromSkeleton(animateAll);
     if (animateAll) {
       this.spawnRipple(0, 0, 5.4, 1.15);
     }
@@ -1012,19 +1055,167 @@ export class JiangnanEngine {
 
   public generateRandomIsland(): void {
     this.seedCounter += 1;
-    const seed = Date.now() + this.seedCounter * 9973;
+    const seed = (V2_DEFAULT_SEED + this.seedCounter * 9973) >>> 0;
+    this.islandSeed = seed;
     this.audio.playUiTap();
-    // Regenerate a fresh organic Townscaper irregular quad water basin every time!
-    this.quadGrid = generateIrregularQuadGrid(seed, 3, 1.04);
+    this.history.clear();
+    this.quadGrid = createV2Grid(seed);
     this.rebuildSubtleWaterGrid();
-    this.loadIsland(createRandomIsland(this.quadGrid, this.palette, seed + 17), true);
+    this.rebuildWaterPickPlane();
+    this.loadIsland(createV2RandomIsland(this.quadGrid, seed), true);
+    this.persistCurrentIsland();
   }
 
   public clearIsland(): void {
+    if (this.grid.size === 0) return;
     this.audio.playDemolish();
+    this.history.recordClear(this.grid);
     this.grid = new Map();
-    this.syncWorldFromGrid(new Set(), false);
+    const nextRevision = this.skeletonSession.getSkeleton().revision + 1;
+    this.skeletonSession = new SkeletonSession(
+      this.quadGrid,
+      this.grid,
+      this.islandSeed,
+      nextRevision,
+    );
+    this.rebuildWorldFromSkeleton(false);
+    this.persistCurrentIsland();
     this.spawnRipple(0, 0, 4.8, 1.0);
+  }
+
+  public undo(): boolean {
+    const delta = this.history.undo(this.grid);
+    if (!delta) return false;
+    const ops: EditOp[] = [];
+    for (const v of delta.removed) {
+      ops.push({ type: 'remove', quadId: v.quadId, y: v.y });
+    }
+    for (const v of delta.added) {
+      ops.push({
+        type: 'add',
+        quadId: v.quadId,
+        y: v.y,
+        palette: v.palette,
+        placedAt: v.placedAt,
+      });
+    }
+    this.skeletonSession.applyEdits(this.grid, ops);
+    this.audio.playUiTap();
+    this.rebuildWorldFromSkeleton(false);
+    this.persistCurrentIsland();
+    return true;
+  }
+
+  public redo(): boolean {
+    const delta = this.history.redo(this.grid);
+    if (!delta) return false;
+    const ops: EditOp[] = [];
+    for (const v of delta.removed) {
+      ops.push({ type: 'remove', quadId: v.quadId, y: v.y });
+    }
+    for (const v of delta.added) {
+      ops.push({
+        type: 'add',
+        quadId: v.quadId,
+        y: v.y,
+        palette: v.palette,
+        placedAt: v.placedAt,
+      });
+    }
+    this.skeletonSession.applyEdits(this.grid, ops);
+    this.audio.playUiTap();
+    this.rebuildWorldFromSkeleton(false);
+    this.persistCurrentIsland();
+    return true;
+  }
+
+  public getHistoryState(): {
+    canUndo: boolean;
+    canRedo: boolean;
+    undoCount: number;
+    redoCount: number;
+  } {
+    return {
+      canUndo: this.history.canUndo,
+      canRedo: this.history.canRedo,
+      undoCount: this.history.undoCount,
+      redoCount: this.history.redoCount,
+    };
+  }
+
+  public exportIslandText(): string {
+    return serializeIsland(this.grid, this.islandSeed);
+  }
+
+  public importIslandText(text: string): boolean {
+    try {
+      const loaded = deserializeIsland(text);
+      this.islandSeed = loaded.seed;
+      this.quadGrid = createV2Grid(loaded.seed);
+      this.rebuildSubtleWaterGrid();
+      this.rebuildWaterPickPlane();
+      const filtered: VoxelGrid = new Map();
+      for (const [key, voxel] of loaded.voxels.entries()) {
+        if (this.inV2Bounds(voxel.quadId, voxel.y)) {
+          filtered.set(key, voxel);
+        }
+      }
+      this.history.clear();
+      this.loadIsland(filtered, false);
+      this.persistCurrentIsland();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public enterTourView(): void {
+    this.gotoShot('S1', 4.0);
+    this.emitStats();
+  }
+
+  public exitTourView(): void {
+    this.setViewMode('build');
+    this.emitStats();
+  }
+
+  public applyCaptureEdits(
+    edits: Array<{ op: 'add' | 'remove'; quadId: number; y: number; palette?: PaletteId }>,
+  ): void {
+    const ops: EditOp[] = [];
+    for (const e of edits) {
+      const key = coordKey(e.quadId, e.y);
+      if (e.op === 'add') {
+        if (!this.inV2Bounds(e.quadId, e.y)) continue;
+        const pal: PaletteId = e.palette ?? this.palette;
+        const prev = this.grid.get(key);
+        const voxel: VoxelData = {
+          quadId: e.quadId,
+          y: e.y,
+          palette: pal,
+          placedAt: this.elapsedTime,
+        };
+        this.grid.set(key, voxel);
+        this.history.recordPlace(e.quadId, e.y, pal, this.elapsedTime, prev);
+        ops.push({
+          type: 'add',
+          quadId: e.quadId,
+          y: e.y,
+          palette: pal,
+          placedAt: this.elapsedTime,
+        });
+      } else {
+        const prev = this.grid.get(key);
+        if (!prev) continue;
+        this.grid.delete(key);
+        this.history.recordRemove(prev);
+        ops.push({ type: 'remove', quadId: e.quadId, y: e.y });
+      }
+    }
+    if (ops.length > 0) {
+      this.skeletonSession.applyEdits(this.grid, ops);
+      this.rebuildWorldFromSkeleton(false);
+    }
   }
 
   public setPalette(palette: PaletteId): void {
@@ -1038,9 +1229,9 @@ export class JiangnanEngine {
     this.audio.playUiTap();
   }
 
-  public setAtmosphere(mode: AtmosphereMode): void {
-    this.atmosphere = mode;
-    this.audio.playUiTap();
+  public setAtmosphere(_mode: AtmosphereMode): void {
+    // 遵守 D2 锁定决策：首版固定白昼青灰烟雨主题，不切换夜景
+    this.atmosphere = 'rain';
   }
 
   public setMuted(muted: boolean): void {
@@ -1089,25 +1280,25 @@ export class JiangnanEngine {
       let nextY = hitCoord.y;
 
       if (fIdx <= 1) {
-        // Top face (+Y)
+        // Top face (+Y) -> 往上加一层
         nextY = hitCoord.y + 1;
       } else if (fIdx <= 3) {
-        // Bottom face (-Y)
+        // Bottom face (-Y) -> 往下加一层
         nextY = hitCoord.y - 1;
       } else {
-        // Side face edge 0..3
+        // Side face edge 0..3 -> 相邻格同层加一块
         const edgeIdx = Math.min(3, Math.floor((fIdx - 4) / 2));
         nextQuadId = quad.edges[edgeIdx].neighborId;
       }
 
-      if (nextQuadId !== null && inBounds(this.quadGrid, nextQuadId, nextY)) {
+      if (nextQuadId !== null && this.inV2Bounds(nextQuadId, nextY)) {
         return { coord: { quadId: nextQuadId, y: nextY }, isDemolish: false };
       }
       return null;
     }
 
-    // 2. Build mode on water surface -> find irregular quad containing hit point
-    if (action === 'build') {
+    // 2. Build mode on water surface -> 点击水面加第 0 层台基
+    if (action === 'build' && this.waterPickPlane) {
       const waterHits = this.raycaster.intersectObject(this.waterPickPlane, false);
       if (waterHits.length > 0) {
         const p = waterHits[0].point;
@@ -1129,20 +1320,43 @@ export class JiangnanEngine {
     const quad = this.quadGrid.quads[quadId];
     if (!quad) return;
 
+    const key = coordKey(quadId, y);
+
     if (picked.isDemolish) {
-      if (removeVoxel(this.grid, quadId, y)) {
+      const prev = this.grid.get(key);
+      if (prev) {
+        this.grid.delete(key);
+        this.history.recordRemove(prev);
+        this.skeletonSession.applyEdit(this.grid, { type: 'remove', quadId, y });
         this.audio.playDemolish();
         this.spawnRipple(quad.center.x, quad.center.z, 2.7, 0.72);
-        this.syncWorldFromGrid(new Set(), true);
+        this.rebuildWorldFromSkeleton(true);
+        this.persistCurrentIsland();
       }
       return;
     }
 
-    if (setVoxel(this.quadGrid, this.grid, quadId, y, this.palette, this.elapsedTime)) {
+    if (this.inV2Bounds(quadId, y) && !this.grid.has(key)) {
+      const voxel: VoxelData = {
+        quadId,
+        y,
+        palette: this.palette,
+        placedAt: this.elapsedTime,
+      };
+      this.grid.set(key, voxel);
+      this.history.recordPlace(quadId, y, this.palette, this.elapsedTime);
+      this.skeletonSession.applyEdit(this.grid, {
+        type: 'add',
+        quadId,
+        y,
+        palette: this.palette,
+        placedAt: this.elapsedTime,
+      });
       this.audio.playPlace(y);
       this.spawnRipple(quad.center.x, quad.center.z, 3.4, 0.88);
-      const animKeys = new Set<string>([coordKey(quadId, y)]);
-      this.syncWorldFromGrid(animKeys, true);
+      this.spawnPlacementPulse(quad, y);
+      this.rebuildWorldFromSkeleton(true);
+      this.persistCurrentIsland();
     }
   }
 
@@ -1150,8 +1364,8 @@ export class JiangnanEngine {
    * Updates the 12-edge 3D wireframe outline to hug the exact hovered irregular quad prism.
    */
   private updateHoverGeometry(quad: QuadCell, yLayer: number): void {
-    const y0 = yLayer * LAYER_HEIGHT + 0.015;
-    const y1 = (yLayer + 1) * LAYER_HEIGHT;
+    const [rawY0, y1] = voxelLayerYRange(yLayer);
+    const y0 = rawY0 + 0.015;
     const v = quad.verts;
     let ptr = 0;
 
@@ -1176,7 +1390,7 @@ export class JiangnanEngine {
   }
 
   private updateHover(clientX: number, clientY: number): void {
-    if (this.photoMode) {
+    if (this.photoMode || this.viewMode === 'tour') {
       this.hoverFrame.visible = false;
       return;
     }
@@ -1205,24 +1419,24 @@ export class JiangnanEngine {
     const dom = this.renderer.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
-      if (this.photoMode) return;
+      if (this.photoMode || this.viewMode === 'tour') return;
       this.isPointerDown = true;
       this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (this.photoMode) return;
+      if (this.photoMode || this.viewMode === 'tour') return;
       if (!this.isPointerDown) {
         this.updateHover(e.clientX, e.clientY);
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!this.isPointerDown || this.photoMode) return;
+      if (!this.isPointerDown || this.photoMode || this.viewMode === 'tour') return;
       this.isPointerDown = false;
 
       const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-      if (dist < 8.5) {
+      if (dist < CLICK_DRAG_THRESHOLD_PX) {
         if (this.pointerDownPos.button === 2) {
           this.performAction(e.clientX, e.clientY, 'demolish');
         } else if (this.pointerDownPos.button === 0) {
@@ -1418,51 +1632,20 @@ export class JiangnanEngine {
     // 1. Smooth Day Rain <-> Night Lantern atmosphere transition
     this.updateAtmosphereBlend(blendDt);
 
-    // 2. Staggered Pop-Up Book Spring Overshoot animations (0.28s body, +50ms roof)
-    for (let i = this.popAnimations.length - 1; i >= 0; i--) {
-      const anim = this.popAnimations[i];
-      anim.elapsed += dt;
-      const bodyScale = evalSpringScale(anim.elapsed, 0.28);
-      const roofScale = evalSpringScale(anim.elapsed - 0.05, 0.28);
-      anim.bodyGroup.scale.setScalar(bodyScale);
-      anim.roofGroup.scale.setScalar(roofScale);
-      if (anim.elapsed >= 0.35) {
-        anim.bodyGroup.scale.setScalar(1);
-        anim.roofGroup.scale.setScalar(1);
-        this.popAnimations.splice(i, 1);
+    // 2. 落块 0.25s 弹性缩放脉冲提示（结束后立即释放几何与材质）
+    for (let i = this.placementPulses.length - 1; i >= 0; i--) {
+      const pulse = this.placementPulses[i];
+      pulse.elapsed += dt;
+      const s = evalSpringScale(pulse.elapsed, pulse.duration);
+      pulse.mesh.scale.setScalar(s);
+      const t = Math.min(1, pulse.elapsed / pulse.duration);
+      pulse.mat.opacity = 0.42 * (1 - t);
+      if (pulse.elapsed >= pulse.duration) {
+        this.scene.remove(pulse.mesh);
+        pulse.geo.dispose();
+        pulse.mat.dispose();
+        this.placementPulses.splice(i, 1);
       }
-    }
-
-    // 3. Animate Swaying Lanterns (Pagoda corners, Pavilion center, Cross-Canal Strings)
-    for (let i = 0; i < this.animatedLanterns.length; i++) {
-      const l = this.animatedLanterns[i];
-      l.pivot.rotation.z = Math.sin(this.elapsedTime * 1.9 + l.phase) * 0.095;
-      l.pivot.rotation.x = Math.cos(this.elapsedTime * 1.45 + l.phase) * 0.06;
-    }
-
-    // 4. Animate Swaying Waterfront Weeping Willows
-    for (let i = 0; i < this.animatedWillows.length; i++) {
-      const w = this.animatedWillows[i];
-      w.frondsGroup.rotation.z = Math.sin(this.elapsedTime * 1.25 + w.phase) * 0.065;
-      w.frondsGroup.rotation.x = Math.cos(this.elapsedTime * 0.95 + w.phase) * 0.04;
-    }
-
-    // 5. Animate Moored Black-Awning Boats
-    for (let i = 0; i < this.animatedBoats.length; i++) {
-      const b = this.animatedBoats[i];
-      b.group.position.y = b.baseY + Math.sin(this.elapsedTime * 1.7 + b.phase) * 0.016;
-      b.group.rotation.z = Math.sin(this.elapsedTime * 1.35 + b.phase) * 0.045;
-      b.group.rotation.x = Math.cos(this.elapsedTime * 1.15 + b.phase) * 0.03;
-    }
-
-    // 6. Animate Swimming Red-White Koi inside Lotus Courtyards
-    for (let i = 0; i < this.animatedKoi.length; i++) {
-      const koi = this.animatedKoi[i];
-      const angle = this.elapsedTime * koi.speed * koi.dir + koi.phase;
-      koi.group.position.x = Math.cos(angle) * koi.radius;
-      koi.group.position.z = Math.sin(angle) * koi.radius;
-      koi.group.rotation.y = Math.atan2(-Math.sin(angle) * koi.dir, Math.cos(angle) * koi.dir);
-      koi.tail.rotation.y = Math.sin(this.elapsedTime * 7.5 + koi.phase) * 0.34;
     }
 
     // 7. Animate Soaring Articulated White Egrets (白鹭)
@@ -1594,18 +1777,24 @@ export class JiangnanEngine {
     this.lastFrameMs = performance.now() - t0;
   }
 
-  public loadIslandByKind(kind: 'demo' | 'random' | 'gallery', seed = 20261206): void {
+  public loadIslandByKind(kind: 'demo' | 'random' | 'gallery', seed = V2_DEFAULT_SEED): void {
+    this.history.clear();
     if (kind === 'random') {
-      this.loadIsland(createRandomIsland(this.quadGrid, this.palette, seed), false);
+      this.islandSeed = seed;
+      this.quadGrid = createV2Grid(seed);
+      this.rebuildSubtleWaterGrid();
+      this.rebuildWaterPickPlane();
+      this.loadIsland(createV2RandomIsland(this.quadGrid, seed), false);
       return;
     }
-    this.loadIsland(createDemoIsland(this.quadGrid, this.palette), false);
+    this.islandSeed = V2_DEFAULT_SEED;
+    this.quadGrid = createV2Grid(V2_DEFAULT_SEED);
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.loadIsland(createV2DemoIsland(this.quadGrid), false);
   }
 
   private setLanternMeshesVisible(visible: boolean): void {
-    for (const l of this.animatedLanterns) {
-      l.pivot.visible = visible;
-    }
     const toggleGroup = (root: THREE.Group) => {
       root.traverse((obj) => {
         if (
@@ -1623,6 +1812,13 @@ export class JiangnanEngine {
   public setViewMode(mode: 'build' | 'tour'): void {
     if (this.viewMode === mode && (mode === 'build' || this.cinePost !== null)) {
       return;
+    }
+    if (mode === 'tour' && this.viewMode === 'build') {
+      this.savedBuildCamera = {
+        pos: this.camera.position.clone(),
+        target: this.controls.target.clone(),
+        fov: this.camera.fov,
+      };
     }
     this.viewMode = mode;
 
@@ -1686,13 +1882,21 @@ export class JiangnanEngine {
       this.waterSystem.group.visible = true;
       this.reflectionGroup.visible = true;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.12;
+      this.renderer.toneMappingExposure = 0.98;
       this.scene.environment = this.buildEnvTexture;
       this.keyLight.visible = true;
       this.hemiLight.visible = true;
       this.rimLight.visible = true;
       this.skyDome.mesh.visible = true;
       this.setLanternMeshesVisible(true);
+      if (this.savedBuildCamera) {
+        this.camera.fov = this.savedBuildCamera.fov;
+        this.camera.position.copy(this.savedBuildCamera.pos);
+        this.controls.target.copy(this.savedBuildCamera.target);
+        this.camera.updateProjectionMatrix();
+        this.controls.update();
+        this.savedBuildCamera = null;
+      }
       this.updateAtmosphereBlend(0);
     }
 
@@ -1848,9 +2052,20 @@ export class JiangnanEngine {
     this.fogLayers.dispose();
     this.cineWater.dispose();
     this.buildEnvTexture.dispose();
-    for (const g of this.worldDisposables) g.dispose();
+    this.miniatureLook?.dispose();
+    this.miniatureLook = null;
+    for (const p of this.placementPulses) {
+      this.scene.remove(p.mesh);
+      p.geo.dispose();
+      p.mat.dispose();
+    }
+    this.placementPulses = [];
     for (const g of this.proxyDisposables) g.dispose();
     this.proxyMat.dispose();
+    if (this.waterPickPlane) {
+      this.waterPickPlane.geometry.dispose();
+      (this.waterPickPlane.material as THREE.Material).dispose();
+    }
     this.smokeSphereGeo.dispose();
     for (const p of this.smokePuffs) p.mat.dispose();
     for (const rl of this.riverLanterns) (rl.halo.material as THREE.Material).dispose();
