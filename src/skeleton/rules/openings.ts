@@ -1,0 +1,94 @@
+import { coordKey, type VoxelGrid } from '../../game/gridLogic';
+import { hashFloat } from '../hash';
+import type { Feature, Vec3 } from '../types';
+import type { WallRecord } from './walls';
+
+export interface OpeningEvaluationResult {
+  balconyFeatures: Feature[];
+}
+
+/**
+ * 规则 R6、R7、R8（外墙开洞）：
+ * - 仅对 kind === 'exterior' 的外墙段分配开洞；party（分户墙）与 gable（山墙）保持 opening = 'none'。
+ * - R6：1 层且临街（facing === 'street'）-> 按哈希生成 door / shopfront / window。
+ * - R7：1 层且临水（facing === 'water'）-> 按哈希生成 backdoor / window。
+ * - R8：2 层及以上 -> 默认 window；若临水且下方同位置为同体块外墙，按哈希生成 balcony（美人靠）并产出 Feature。
+ */
+export function evaluateOpenings(
+  voxels: VoxelGrid,
+  wallRecords: WallRecord[],
+  cellMassMap: Map<string, number>,
+  seed: number,
+  nextFeatureId: () => number,
+): OpeningEvaluationResult {
+  const balconyFeatures: Feature[] = [];
+
+  for (const rec of wallRecords) {
+    const { segment, quadId, edgeIdx, neighborId } = rec;
+    if (segment.kind !== 'exterior') {
+      segment.opening = 'none';
+      continue;
+    }
+
+    const level = segment.level;
+
+    // R6：1 层临街
+    if (level === 1 && segment.facing === 'street') {
+      const r = hashFloat(quadId, level, seed, 200 + edgeIdx);
+      if (r < 0.25) {
+        segment.opening = 'door';
+      } else if (r < 0.45) {
+        segment.opening = 'shopfront';
+      } else {
+        segment.opening = 'window';
+      }
+      continue;
+    }
+
+    // R7：1 层临水
+    if (level === 1 && segment.facing === 'water') {
+      const r = hashFloat(quadId, level, seed, 300 + edgeIdx);
+      segment.opening = r < 0.25 ? 'backdoor' : 'window';
+      continue;
+    }
+
+    // R8：2 层及以上
+    if (level >= 2) {
+      if (segment.facing === 'water') {
+        const lowerMassId = cellMassMap.get(coordKey(quadId, level - 1));
+        const lowerIsSameMass = lowerMassId === segment.massId;
+        const lowerNeighborEmpty =
+          neighborId === null || !voxels.has(coordKey(neighborId, level - 1));
+
+        if (lowerIsSameMass && lowerNeighborEmpty) {
+          const r = hashFloat(quadId, level, seed, 400 + edgeIdx);
+          if (r < 0.35) {
+            segment.opening = 'balcony';
+            const pos: Vec3 = {
+              x: (segment.a.x + segment.b.x) * 0.5,
+              y: segment.a.y,
+              z: (segment.a.z + segment.b.z) * 0.5,
+            };
+            balconyFeatures.push({
+              id: nextFeatureId(),
+              kind: 'balcony',
+              quadId,
+              massId: segment.massId,
+              pos,
+              dir: { ...segment.outward },
+            });
+            continue;
+          }
+        }
+      }
+
+      segment.opening = 'window';
+      continue;
+    }
+
+    // 1 层临屋面或临空（极少见）：默认开窗
+    segment.opening = 'window';
+  }
+
+  return { balconyFeatures };
+}
