@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { LAYER_HEIGHT } from '../game/gridLogic';
-import { evalQuadUV } from '../game/quadGrid';
+import { LAYER_HEIGHT } from '../../../game/gridLogic';
+import { evalQuadUV } from '../../../game/quadGrid';
 import type {
   CourtyardSpot,
   EvaluatedCell,
@@ -8,7 +8,7 @@ import type {
   QuadCell,
   Vec2,
   WillowProp,
-} from '../game/types';
+} from '../../../game/types';
 import type { JiangnanMaterialLibrary } from './materials';
 
 export interface AnimatedKoi {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PALETTE_CATALOG, type PaletteId } from '../game/types';
+import { PALETTE_CATALOG, type PaletteId } from '../../../game/types';
 import type { ProceduralTextures } from './textures';
 
 export interface PaletteMaterialSet {
