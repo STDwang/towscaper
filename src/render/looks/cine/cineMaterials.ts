@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PaletteId } from '../../../game/types';
 
 import plasterDiffUrl from '../../../../assets/textures/cine/plaster_grey_04_diff_1k.jpg?url';
 import plasterNorUrl from '../../../../assets/textures/cine/plaster_grey_04_nor_gl_1k.jpg?url';
@@ -13,16 +14,22 @@ import stoneNorUrl from '../../../../assets/textures/cine/cobblestone_05_nor_gl_
 import stoneRoughUrl from '../../../../assets/textures/cine/cobblestone_05_rough_1k.jpg?url';
 
 export interface CineMaterialLibrary {
-  /** 粉墙（CC0 灰泥打底 + 骨架驱动三层做旧遮罩：墙根潮湿青苔 / 檐口竖向雨痕 / 随机剥落霉斑） */
+  /** 默认粉墙（等价于 wallByPalette.ink，向后兼容） */
   readonly wall: THREE.MeshStandardMaterial;
+  /** 三色板粉墙变体（ink / wood / slate，严格压在白昼青灰烟雨锁定色板内） */
+  readonly wallByPalette: Record<PaletteId, THREE.MeshStandardMaterial>;
   /** 小青瓦（暗青灰湿润微光 + 瓦面苔色变化） */
   readonly roofTile: THREE.MeshStandardMaterial;
-  /** 旧木（CC0 旧木板，吸水变深质感，用于窗棂、门、檐柱、美人靠、斜撑） */
+  /** 默认旧木（等价于 woodByPalette.ink，向后兼容） */
   readonly oldWood: THREE.MeshStandardMaterial;
+  /** 三色板旧木变体（ink / wood / slate，吸水变深，低饱和克制） */
+  readonly woodByPalette: Record<PaletteId, THREE.MeshStandardMaterial>;
   /** 石驳岸与石台基（CC0 青灰石块 + 水线深色湿痕与青苔） */
   readonly stone: THREE.MeshStandardMaterial;
   /** 阴天室内暗窗/窗纸（深青灰微反光，绝不发光） */
   readonly windowDark: THREE.MeshStandardMaterial;
+  /** 冬末残荷枯叶与细梗（暗青褐低饱和，绝不放盛开荷花） */
+  readonly witheredLotus: THREE.MeshStandardMaterial;
   /** 全部 CC0 贴图加载就绪的 Promise */
   readonly ready: Promise<void>;
   /** 动态调节全材质湿度（0=干燥，1=大雨湿透），同步压暗基础色并降低粗糙度 */
@@ -37,6 +44,21 @@ interface TextureTriplet {
   rough: THREE.Texture;
   ready: Promise<void>;
 }
+
+/**
+ * 锁定白昼青灰烟雨色域内的三色板实景微调参数：
+ * - ink（白墙黛瓦）：标准冷青灰粉墙 #C9D3D0 + 老栗壳旧木 #6D6056
+ * - wood（暖木朱廊）：极克制陈年灰米白粉墙 #CCCBC2 + 褪色暗朱褐旧木 #6B534B
+ * - slate（青砖灰瓦）：微深青灰水磨粉墙 #B5C3C4 + 风化冷灰老杉木 #585A56
+ */
+export const CINE_PALETTE_COLORS: Record<
+  PaletteId,
+  { wall: string; wood: string }
+> = {
+  ink: { wall: '#C9D3D0', wood: '#6D6056' },
+  wood: { wall: '#CCCBC2', wood: '#6B534B' },
+  slate: { wall: '#B5C3C4', wood: '#585A56' },
+};
 
 function loadPbrTriplet(
   loader: THREE.TextureLoader,
@@ -79,26 +101,16 @@ function loadPbrTriplet(
 }
 
 /**
- * 构建 T1.4 实景外观受「湿度」驱动的 PBR 材质库：
- * - 复用 Poly Haven CC0 1K 灰泥、旧木板、青石贴图（全部登记于 assets/LICENSES.md）
- * - 粉墙通过顶点色 (R=墙根潮湿, G=檐下雨痕, B=随机种子) 驱动三层程序化做旧遮罩
- * - 小青瓦与石驳岸通过世界坐标程序化叠加水线湿痕与青苔变化
- * - 严禁任何发光窗、暖色高光或低面数塑料色块
+ * 创建复用四尺度 Triplanar 做旧粉墙 Shader 的材质实例。
+ * 顶点色通道语义：R=墙根潮湿(touchesGround)，G=檐下雨痕(underEave)，B=确定性墙段种子。
  */
-export function createCineMaterialLibrary(
-  initialWetness = 0.78,
-  maxAnisotropy = 4,
-): CineMaterialLibrary {
-  const loader = new THREE.TextureLoader();
-  const wetnessUniform = { value: THREE.MathUtils.clamp(initialWetness, 0, 1) };
-
-  const plaster = loadPbrTriplet(loader, plasterDiffUrl, plasterNorUrl, plasterRoughUrl, 1.0, 1.0, maxAnisotropy);
-  const wood = loadPbrTriplet(loader, woodDiffUrl, woodNorUrl, woodRoughUrl, 1.2, 1.2, maxAnisotropy);
-  const stoneTex = loadPbrTriplet(loader, stoneDiffUrl, stoneNorUrl, stoneRoughUrl, 1.2, 1.2, maxAnisotropy);
-
-  // 1. 粉墙：CC0 灰泥打底 #C9D3D0 + 三层做旧遮罩（墙根潮湿发黑青苔 / 檐口竖向雨痕 / 剥落霉斑）
-  const wall = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#C9D3D0'),
+function createPlasterWallMaterial(
+  colorHex: string,
+  plaster: TextureTriplet,
+  wetnessUniform: { value: number },
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(colorHex),
     map: plaster.diff,
     normalMap: plaster.nor,
     normalScale: new THREE.Vector2(0.85, 0.85),
@@ -109,7 +121,9 @@ export function createCineMaterialLibrary(
     side: THREE.DoubleSide,
   });
 
-  wall.onBeforeCompile = (shader) => {
+  mat.customProgramCacheKey = () => 'cine-plaster-wall-v2';
+
+  mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = wetnessUniform;
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -171,7 +185,7 @@ export function createCineMaterialLibrary(
          float wallSeed = maskRGB.b * 17.3;
          vec2 wallCoord = vec2(vCineWorldPos.x + vCineWorldPos.z, vCineWorldPos.y);
 
-         // 尺度 1：大尺度墙体潮湿起伏与檐下垂流雨渍（参考深海潜水员多尺度 FBM 思路）
+         // 尺度 1：大尺度墙体潮湿起伏与檐下垂流雨渍
          float macroFbm = cineFbm(wallCoord * vec2(0.85, 0.65) + wallSeed);
          float streakLow = cineFbm(vec2(wallCoord.x * 5.2 + wallSeed, wallCoord.y * 0.85));
          float streakHigh = cineNoise(vec2(wallCoord.x * 19.0 - wallSeed, wallCoord.y * 1.9));
@@ -183,7 +197,7 @@ export function createCineMaterialLibrary(
          float rootDamp = clamp(max(maskRGB.r, heightDamp * 0.85) * (0.68 + rootNoise * 0.62), 0.0, 1.0);
          float rootMoss = smoothstep(0.50, 0.84, rootDamp * (0.55 + rootNoise * 0.78));
 
-         // 尺度 3：灰泥剥落露深灰青砖底色 + 尖锐微裂纹网络（W_DETAIL 裂纹算法）
+         // 尺度 3：灰泥剥落露深灰青砖底色 + 尖锐微裂纹网络
          float peelField = cineFbm(wallCoord * 2.3 + vec2(wallSeed, -wallSeed * 0.6));
          float peelEdge = cineFbm(wallCoord * 7.8 + wallSeed * 1.7);
          float peelMask = smoothstep(0.58, 0.78, peelField * 0.68 + peelEdge * 0.32);
@@ -229,7 +243,80 @@ export function createCineMaterialLibrary(
       );
   };
 
-  // 2. 小青瓦：暗青灰 #2C3E44~#35525A，湿润反光 + 瓦面苔色与瓦片微色差
+  return mat;
+}
+
+/**
+ * 创建受湿度驱动的旧木 PBR 材质（吸水变深、降低粗糙度）。
+ */
+function createOldWoodMaterial(
+  colorHex: string,
+  wood: TextureTriplet,
+  wetnessUniform: { value: number },
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(colorHex),
+    map: wood.diff,
+    normalMap: wood.nor,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughnessMap: wood.rough,
+    roughness: 0.84,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+
+  mat.customProgramCacheKey = () => 'cine-old-wood-v2';
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uWetness;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         diffuseColor.rgb *= mix(1.0, 0.68, uWetness);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.58, uWetness), 0.28, 0.92);`,
+      );
+  };
+
+  return mat;
+}
+
+/**
+ * 构建 M3 实景外观受「湿度」驱动的 PBR 材质库：
+ * - 复用 Poly Haven CC0 1K 灰泥、旧木板、青石贴图（全部登记于 assets/LICENSES.md）
+ * - 为 ink / wood / slate 三种 PaletteId 提供微妙克制的粉墙与旧木变体，严格保持白昼青灰烟雨锁定色板
+ * - 粉墙通过顶点色 (R=墙根潮湿, G=檐下雨痕, B=随机种子) 驱动四尺度 Triplanar 做旧遮罩
+ * - 小青瓦与石驳岸通过世界坐标程序化叠加水线湿痕与青苔变化
+ * - 严禁任何发光窗、暖色高光或高饱和塑料色块
+ */
+export function createCineMaterialLibrary(
+  initialWetness = 0.78,
+  maxAnisotropy = 4,
+): CineMaterialLibrary {
+  const loader = new THREE.TextureLoader();
+  const wetnessUniform = { value: THREE.MathUtils.clamp(initialWetness, 0, 1) };
+
+  const plaster = loadPbrTriplet(loader, plasterDiffUrl, plasterNorUrl, plasterRoughUrl, 1.0, 1.0, maxAnisotropy);
+  const wood = loadPbrTriplet(loader, woodDiffUrl, woodNorUrl, woodRoughUrl, 1.2, 1.2, maxAnisotropy);
+  const stoneTex = loadPbrTriplet(loader, stoneDiffUrl, stoneNorUrl, stoneRoughUrl, 1.2, 1.2, maxAnisotropy);
+
+  // 1. 三色板粉墙（共享 CC0 灰泥贴图与四尺度做旧 Shader）
+  const wallByPalette: Record<PaletteId, THREE.MeshStandardMaterial> = {
+    ink: createPlasterWallMaterial(CINE_PALETTE_COLORS.ink.wall, plaster, wetnessUniform),
+    wood: createPlasterWallMaterial(CINE_PALETTE_COLORS.wood.wall, plaster, wetnessUniform),
+    slate: createPlasterWallMaterial(CINE_PALETTE_COLORS.slate.wall, plaster, wetnessUniform),
+  };
+
+  // 2. 小青瓦：暗青灰 #2E434A，湿润反光 + 瓦面苔色与瓦片微色差
   const roofTile = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#2E434A'),
     normalMap: stoneTex.nor,
@@ -239,6 +326,8 @@ export function createCineMaterialLibrary(
     metalness: 0.06,
     side: THREE.DoubleSide,
   });
+
+  roofTile.customProgramCacheKey = () => 'cine-roof-tile-v2';
 
   roofTile.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = wetnessUniform;
@@ -294,41 +383,16 @@ export function createCineMaterialLibrary(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         // 雨天湿瓦表面低粗糙度微反光（0.26~0.52），呈现阴天湿润质感
+         // 雨天湿瓦表面低粗糙度微反光（0.24~0.52），呈现阴天湿润质感
          roughnessFactor = clamp(roughnessFactor * mix(0.95, 0.44, uWetness), 0.24, 0.85);`,
       );
   };
 
-  // 3. 旧木：CC0 旧木板 #5C5148，吸水后更深沉
-  const oldWood = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#6D6056'),
-    map: wood.diff,
-    normalMap: wood.nor,
-    normalScale: new THREE.Vector2(0.9, 0.9),
-    roughnessMap: wood.rough,
-    roughness: 0.84,
-    metalness: 0.02,
-    side: THREE.DoubleSide,
-  });
-
-  oldWood.onBeforeCompile = (shader) => {
-    shader.uniforms.uWetness = wetnessUniform;
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-         uniform float uWetness;`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-         diffuseColor.rgb *= mix(1.0, 0.68, uWetness);`,
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.58, uWetness), 0.28, 0.92);`,
-      );
+  // 3. 三色板旧木（共享 CC0 旧木板贴图与湿度 Shader）
+  const woodByPalette: Record<PaletteId, THREE.MeshStandardMaterial> = {
+    ink: createOldWoodMaterial(CINE_PALETTE_COLORS.ink.wood, wood, wetnessUniform),
+    wood: createOldWoodMaterial(CINE_PALETTE_COLORS.wood.wood, wood, wetnessUniform),
+    slate: createOldWoodMaterial(CINE_PALETTE_COLORS.slate.wood, wood, wetnessUniform),
   };
 
   // 4. 石驳岸与石台基：CC0 青灰石块 + 水线深色湿痕与青苔
@@ -342,6 +406,8 @@ export function createCineMaterialLibrary(
     metalness: 0.03,
     side: THREE.DoubleSide,
   });
+
+  stone.customProgramCacheKey = () => 'cine-stone-v2';
 
   stone.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = wetnessUniform;
@@ -408,14 +474,47 @@ export function createCineMaterialLibrary(
     side: THREE.DoubleSide,
   });
 
+  // 6. 冬末残荷（R17 封闭小池：暗青褐湿枯荷叶与细梗，无盛开荷花）
+  const witheredLotus = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#3B4742'),
+    roughness: 0.54,
+    metalness: 0.03,
+    side: THREE.DoubleSide,
+  });
+
+  witheredLotus.customProgramCacheKey = () => 'cine-withered-lotus-v2';
+
+  witheredLotus.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uWetness;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         diffuseColor.rgb *= mix(1.0, 0.74, uWetness);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         roughnessFactor = clamp(roughnessFactor * mix(1.0, 0.52, uWetness), 0.22, 0.88);`,
+      );
+  };
+
   const ready = Promise.all([plaster.ready, wood.ready, stoneTex.ready]).then(() => undefined);
 
   return {
-    wall,
+    wall: wallByPalette.ink,
+    wallByPalette,
     roofTile,
-    oldWood,
+    oldWood: woodByPalette.ink,
+    woodByPalette,
     stone,
     windowDark,
+    witheredLotus,
     ready,
     setWetness: (wetness: number) => {
       wetnessUniform.value = THREE.MathUtils.clamp(wetness, 0, 1);
@@ -430,11 +529,16 @@ export function createCineMaterialLibrary(
       stoneTex.diff.dispose();
       stoneTex.nor.dispose();
       stoneTex.rough.dispose();
-      wall.dispose();
+      wallByPalette.ink.dispose();
+      wallByPalette.wood.dispose();
+      wallByPalette.slate.dispose();
+      woodByPalette.ink.dispose();
+      woodByPalette.wood.dispose();
+      woodByPalette.slate.dispose();
       roofTile.dispose();
-      oldWood.dispose();
       stone.dispose();
       windowDark.dispose();
+      witheredLotus.dispose();
     },
   };
 }
