@@ -1,0 +1,25 @@
+{
+  "telemetry": {
+    "mode": "tour",
+    "shot": null,
+    "camera": {
+      "pos": [
+        13.6,
+        10.8,
+        7.6
+      ],
+      "fovDeg": 30,
+      "yawDeg": 61.72,
+      "pitchDeg": -32.32
+    },
+    "minClearance": 0,
+    "plannedShots": [],
+    "renderParamsHash": "ef7eb15a",
+    "drawCalls": 1,
+    "triangles": 1,
+    "textureBytes": 53,
+    "frameMs": 64.2
+  },
+  "errors": [],
+  "warnings": []
+}

@@ -140,6 +140,8 @@ export interface CinePostPipeline {
   readonly bloomPass: UnrealBloomPass;
   readonly gradePass: ShaderPass;
   readonly smaaPass: SMAAPass;
+  /** 指定不参与 GTAO GBuffer 深度/法线计算的透明大气对象（防止雾片/雨丝产生矩形 AO 阴影） */
+  readonly setGtaoIgnoreObjects: (objects: THREE.Object3D[]) => void;
   readonly render: () => void;
   readonly setSize: (width: number, height: number) => void;
   readonly dispose: () => void;
@@ -202,6 +204,25 @@ export function createCinePostPipeline(
     rings: 2,
     samples: isSoftwareGl ? 8 : 16,
   });
+
+  // 包装 GTAOPass.render：在渲染 GBuffer 时临时隐藏透明大气层（雾片、远景剪影、雨丝），避免空气中出现矩形 AO 阴影
+  let gtaoIgnoreList: THREE.Object3D[] = [];
+  const origGtaoRender = gtaoPass.render.bind(gtaoPass);
+  gtaoPass.render = (ren, writeBuffer, readBuffer, deltaTime, maskActive) => {
+    const saved: Array<{ obj: THREE.Object3D; vis: boolean }> = [];
+    for (let i = 0; i < gtaoIgnoreList.length; i++) {
+      const obj = gtaoIgnoreList[i];
+      saved.push({ obj, vis: obj.visible });
+      obj.visible = false;
+    }
+    try {
+      origGtaoRender(ren, writeBuffer, readBuffer, deltaTime, maskActive);
+    } finally {
+      for (let i = 0; i < saved.length; i++) {
+        saved[i].obj.visible = saved[i].vis;
+      }
+    }
+  };
   composer.addPass(gtaoPass);
 
   // 3. 高阈值低强度天光柔晕 Bloom（不让墙面发光）
@@ -227,6 +248,9 @@ export function createCinePostPipeline(
     bloomPass,
     gradePass,
     smaaPass,
+    setGtaoIgnoreObjects: (objects: THREE.Object3D[]) => {
+      gtaoIgnoreList = objects;
+    },
     render: () => {
       composer.render();
     },

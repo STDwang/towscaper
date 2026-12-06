@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import overcastHdriUrl from '../../../assets/hdri/overcast_soil_puresky_1k.hdr?url';
 
-/** 锁定色板（对齐 docs/02 与 tools/art_gate/spec.json） */
-export const OVERCAST_FOG_COLOR = new THREE.Color('#4F7177');
-export const OVERCAST_SKY_HORIZON = new THREE.Color('#66898F');
-export const OVERCAST_SKY_ZENITH = new THREE.Color('#47676E');
-export const OVERCAST_FOG_DENSITY = 0.0145;
+/** 锁定色板（对齐 docs/02 与 tools/art_gate/spec.json，雾色与天空底色严格同源 #86A9AC） */
+export const OVERCAST_FOG_COLOR = new THREE.Color('#86A9AC');
+export const OVERCAST_SKY_HORIZON = new THREE.Color('#86A9AC');
+export const OVERCAST_SKY_ZENITH = new THREE.Color('#6C9094');
+export const OVERCAST_FOG_DENSITY = 0.0125;
 
 export interface OvercastLightingRig {
   /** 阴天光源与阴天天空穹顶容器（挂入 scene，仅 tour 模式可见） */
