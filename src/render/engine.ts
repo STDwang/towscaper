@@ -57,6 +57,7 @@ import {
 import { createProceduralTextures, type ProceduralTextures } from './looks/miniature/textures';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
+import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
 
 export interface EngineOptions {
   /** 可注入的确定性随机源（默认 Math.random） */
@@ -155,6 +156,9 @@ export class JiangnanEngine {
   private callbacks: EngineCallbacks;
   private rand: RandomSource;
   private manualClock: boolean;
+  private detachCaptureBridge: () => void = () => {};
+  private viewMode: 'build' | 'tour' = 'build';
+  private lastFrameMs = 0;
   private audio = new JiangnanAudio();
 
   private isSoftwareGl: boolean;
@@ -256,8 +260,9 @@ export class JiangnanEngine {
   constructor(container: HTMLElement, callbacks: EngineCallbacks, options?: EngineOptions) {
     this.container = container;
     this.callbacks = callbacks;
-    this.rand = options?.rand ?? defaultRandom;
-    this.manualClock = options?.manualClock ?? false;
+    const capture = isCaptureMode();
+    this.rand = options?.rand ?? (capture ? createSeededRandom(20261206) : defaultRandom);
+    this.manualClock = options?.manualClock ?? capture;
 
     this.isSoftwareGl = this.detectSoftwareGl();
 
@@ -463,7 +468,15 @@ export class JiangnanEngine {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
 
-    // 15. Start Render Loop (skip RAF in manualClock / ?capture=1 mode)
+    // 15. Expose render params hash & attach deterministic capture bridge if ?capture=1
+    if (typeof window !== 'undefined') {
+      window.__JIANGNAN_RENDER_HASH__ = this.computeRenderParamsHash();
+    }
+    if (isCaptureMode()) {
+      this.detachCaptureBridge = attachCaptureBridge(this);
+    }
+
+    // 16. Start Render Loop (skip RAF in manualClock / ?capture=1 mode)
     this.lastTime = performance.now();
     if (this.manualClock) {
       this.stepFrame(0, 0);
@@ -1476,15 +1489,75 @@ export class JiangnanEngine {
 
     this.controls.update();
 
+    const t0 = performance.now();
     if (this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    this.lastFrameMs = performance.now() - t0;
+  }
+
+  public loadIslandByKind(kind: 'demo' | 'random' | 'gallery', seed = 20261206): void {
+    if (kind === 'random') {
+      this.loadIsland(createRandomIsland(this.quadGrid, this.palette, seed), false);
+      return;
+    }
+    this.loadIsland(createDemoIsland(this.quadGrid, this.palette), false);
+  }
+
+  public setViewMode(mode: 'build' | 'tour'): void {
+    this.viewMode = mode;
+  }
+
+  private computeRenderParamsHash(): string {
+    const payload = [
+      this.renderer.toneMapping,
+      this.renderer.toneMappingExposure.toFixed(4),
+      this.renderer.shadowMap.type,
+      this.renderer.getPixelRatio().toFixed(2),
+      this.camera.fov.toFixed(2),
+      this.fog.density.toFixed(5),
+      this.composer ? 'composer' : 'direct',
+      this.atmosphere,
+    ].join('|');
+    let h = 2166136261;
+    for (let i = 0; i < payload.length; i++) {
+      h ^= payload.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  public getCaptureTelemetry(): CaptureTelemetry {
+    const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
+    const info = this.renderer.info;
+    return {
+      mode: this.viewMode,
+      shot: null,
+      camera: {
+        pos: [
+          Number(this.camera.position.x.toFixed(4)),
+          Number(this.camera.position.y.toFixed(4)),
+          Number(this.camera.position.z.toFixed(4)),
+        ],
+        fovDeg: Number(this.camera.fov.toFixed(2)),
+        yawDeg: Number(THREE.MathUtils.radToDeg(euler.y).toFixed(2)),
+        pitchDeg: Number(THREE.MathUtils.radToDeg(euler.x).toFixed(2)),
+      },
+      minClearance: 0,
+      plannedShots: [],
+      renderParamsHash: this.computeRenderParamsHash(),
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      textureBytes: info.memory.textures,
+      frameMs: Number(this.lastFrameMs.toFixed(2)),
+    };
   }
 
   public dispose(): void {
     this.disposed = true;
+    this.detachCaptureBridge();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
