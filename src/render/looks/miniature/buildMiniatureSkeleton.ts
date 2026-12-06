@@ -1,0 +1,1123 @@
+import * as THREE from 'three';
+import type { PaletteId } from '../../../game/types';
+import { RIDGE_HEIGHT } from '../../../skeleton/constants';
+import type {
+  Feature,
+  Mass,
+  Plinth,
+  RoofPatch,
+  Skeleton,
+  Support,
+  Vec3,
+  WallSegment,
+} from '../../../skeleton/types';
+
+export interface MiniatureLookHandle {
+  group: THREE.Group;
+  dispose(): void;
+}
+
+/**
+ * 零临时对象分配的 TypedArray 几何合并桶：
+ * 直接将标量顶点、法线与索引写入可扩容 Float32Array / Uint32Array，
+ * 避免大量小对象 GC 与中间数组拷贝，确保 400 体素岛素模重建 < 5 ms。
+ */
+class GeometryBucket {
+  private posBuf: Float32Array;
+  private normBuf: Float32Array;
+  private idxBuf: Uint32Array;
+  private vertexCount = 0;
+  private indexCount = 0;
+
+  constructor(initialVerts = 2048, initialIndices = 3072) {
+    this.posBuf = new Float32Array(initialVerts * 3);
+    this.normBuf = new Float32Array(initialVerts * 3);
+    this.idxBuf = new Uint32Array(initialIndices);
+  }
+
+  private ensureVerts(extra: number): void {
+    const needed = this.vertexCount + extra;
+    const cap = this.posBuf.length / 3;
+    if (needed <= cap) return;
+    let nextCap = cap * 2;
+    while (nextCap < needed) nextCap *= 2;
+    const nextPos = new Float32Array(nextCap * 3);
+    nextPos.set(this.posBuf);
+    this.posBuf = nextPos;
+    const nextNorm = new Float32Array(nextCap * 3);
+    nextNorm.set(this.normBuf);
+    this.normBuf = nextNorm;
+  }
+
+  private ensureIndices(extra: number): void {
+    const needed = this.indexCount + extra;
+    if (needed <= this.idxBuf.length) return;
+    let nextCap = this.idxBuf.length * 2;
+    while (nextCap < needed) nextCap *= 2;
+    const nextIdx = new Uint32Array(nextCap);
+    nextIdx.set(this.idxBuf);
+    this.idxBuf = nextIdx;
+  }
+
+  private pushQuadFace(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+  ): void {
+    this.ensureVerts(4);
+    this.ensureIndices(6);
+    const base = this.vertexCount;
+    const p = this.posBuf;
+    const n = this.normBuf;
+    let o = base * 3;
+    p[o] = ax; p[o + 1] = ay; p[o + 2] = az;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    o += 3;
+    p[o] = bx; p[o + 1] = by; p[o + 2] = bz;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    o += 3;
+    p[o] = cx; p[o + 1] = cy; p[o + 2] = cz;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    o += 3;
+    p[o] = dx; p[o + 1] = dy; p[o + 2] = dz;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    this.vertexCount += 4;
+
+    const idx = this.idxBuf;
+    const io = this.indexCount;
+    idx[io] = base;
+    idx[io + 1] = base + 1;
+    idx[io + 2] = base + 2;
+    idx[io + 3] = base;
+    idx[io + 4] = base + 2;
+    idx[io + 5] = base + 3;
+    this.indexCount += 6;
+  }
+
+  addTri(a: Vec3, b: Vec3, c: Vec3, normalOverride?: Vec3): void {
+    let nx: number;
+    let ny: number;
+    let nz: number;
+
+    if (normalOverride) {
+      nx = normalOverride.x;
+      ny = normalOverride.y;
+      nz = normalOverride.z;
+    } else {
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const abz = b.z - a.z;
+      const acx = c.x - a.x;
+      const acy = c.y - a.y;
+      const acz = c.z - a.z;
+      nx = aby * acz - abz * acy;
+      ny = abz * acx - abx * acz;
+      nz = abx * acy - aby * acx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-8) return;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    }
+
+    this.ensureVerts(3);
+    this.ensureIndices(3);
+    const base = this.vertexCount;
+    const p = this.posBuf;
+    const n = this.normBuf;
+    let o = base * 3;
+    p[o] = a.x; p[o + 1] = a.y; p[o + 2] = a.z;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    o += 3;
+    p[o] = b.x; p[o + 1] = b.y; p[o + 2] = b.z;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    o += 3;
+    p[o] = c.x; p[o + 1] = c.y; p[o + 2] = c.z;
+    n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    this.vertexCount += 3;
+
+    const idx = this.idxBuf;
+    const io = this.indexCount;
+    idx[io] = base;
+    idx[io + 1] = base + 1;
+    idx[io + 2] = base + 2;
+    this.indexCount += 3;
+  }
+
+  /** 添加平面四边形 (a, b, c, d)（按 CCW 顺序，正面法线由 (b-a)x(c-a) 决定） */
+  addQuad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, normalOverride?: Vec3): void {
+    let nx: number;
+    let ny: number;
+    let nz: number;
+    if (normalOverride) {
+      nx = normalOverride.x;
+      ny = normalOverride.y;
+      nz = normalOverride.z;
+    } else {
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const abz = b.z - a.z;
+      const acx = c.x - a.x;
+      const acy = c.y - a.y;
+      const acz = c.z - a.z;
+      nx = aby * acz - abz * acy;
+      ny = abz * acx - abx * acz;
+      nz = abx * acy - aby * acx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-8) return;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    }
+    this.pushQuadFace(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z, nx, ny, nz);
+  }
+
+  /** 添加沿任意局部正交基底 (right, up, forward) 对齐的盒体（纯标量零分配） */
+  addOrientedBox(
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    halfW: number,
+    halfH: number,
+    halfD: number,
+  ): void {
+    const rx = right.x * halfW;
+    const ry = right.y * halfW;
+    const rz = right.z * halfW;
+    const ux = up.x * halfH;
+    const uy = up.y * halfH;
+    const uz = up.z * halfH;
+    const fx = forward.x * halfD;
+    const fy = forward.y * halfD;
+    const fz = forward.z * halfD;
+    const cx = center.x;
+    const cy = center.y;
+    const cz = center.z;
+
+    const x000 = cx - rx - ux - fx, y000 = cy - ry - uy - fy, z000 = cz - rz - uz - fz;
+    const x100 = cx + rx - ux - fx, y100 = cy + ry - uy - fy, z100 = cz + rz - uz - fz;
+    const x110 = cx + rx + ux - fx, y110 = cy + ry + uy - fy, z110 = cz + rz + uz - fz;
+    const x010 = cx - rx + ux - fx, y010 = cy - ry + uy - fy, z010 = cz - rz + uz - fz;
+    const x001 = cx - rx - ux + fx, y001 = cy - ry - uy + fy, z001 = cz - rz - uz + fz;
+    const x101 = cx + rx - ux + fx, y101 = cy + ry - uy + fy, z101 = cz + rz - uz + fz;
+    const x111 = cx + rx + ux + fx, y111 = cy + ry + uy + fy, z111 = cz + rz + uz + fz;
+    const x011 = cx - rx + ux + fx, y011 = cy - ry + uy + fy, z011 = cz - rz + uz + fz;
+
+    // +forward / -forward
+    this.pushQuadFace(x001, y001, z001, x101, y101, z101, x111, y111, z111, x011, y011, z011, forward.x, forward.y, forward.z);
+    this.pushQuadFace(x100, y100, z100, x000, y000, z000, x010, y010, z010, x110, y110, z110, -forward.x, -forward.y, -forward.z);
+    // +right / -right
+    this.pushQuadFace(x101, y101, z101, x100, y100, z100, x110, y110, z110, x111, y111, z111, right.x, right.y, right.z);
+    this.pushQuadFace(x000, y000, z000, x001, y001, z001, x011, y011, z011, x010, y010, z010, -right.x, -right.y, -right.z);
+    // +up / -up
+    this.pushQuadFace(x011, y011, z011, x111, y111, z111, x110, y110, z110, x010, y010, z010, up.x, up.y, up.z);
+    this.pushQuadFace(x000, y000, z000, x100, y100, z100, x101, y101, z101, x001, y001, z001, -up.x, -up.y, -up.z);
+  }
+
+  /** 添加从 start 到 end 的方形截面梁/柱 */
+  addBeam(start: Vec3, end: Vec3, thickness: number): void {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const dz = end.z - start.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-5) return;
+
+    const up: Vec3 = { x: dx / len, y: dy / len, z: dz / len };
+    const ref: Vec3 = Math.abs(up.y) > 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+    let rx = up.y * ref.z - up.z * ref.y;
+    let ry = up.z * ref.x - up.x * ref.z;
+    let rz = up.x * ref.y - up.y * ref.x;
+    const rLen = Math.hypot(rx, ry, rz) || 1;
+    rx /= rLen;
+    ry /= rLen;
+    rz /= rLen;
+    const right: Vec3 = { x: rx, y: ry, z: rz };
+    const forward: Vec3 = {
+      x: right.y * up.z - right.z * up.y,
+      y: right.z * up.x - right.x * up.z,
+      z: right.x * up.y - right.y * up.x,
+    };
+
+    const center: Vec3 = {
+      x: (start.x + end.x) * 0.5,
+      y: (start.y + end.y) * 0.5,
+      z: (start.z + end.z) * 0.5,
+    };
+    const half = thickness * 0.5;
+    this.addOrientedBox(center, right, up, forward, half, len * 0.5, half);
+  }
+
+  toBufferGeometry(): THREE.BufferGeometry | null {
+    if (this.indexCount === 0) return null;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.posBuf.subarray(0, this.vertexCount * 3), 3),
+    );
+    geom.setAttribute(
+      'normal',
+      new THREE.BufferAttribute(this.normBuf.subarray(0, this.vertexCount * 3), 3),
+    );
+    geom.setIndex(new THREE.BufferAttribute(this.idxBuf.subarray(0, this.indexCount), 1));
+    geom.computeBoundingSphere();
+    return geom;
+  }
+}
+
+const UP: Vec3 = { x: 0, y: 1, z: 0 };
+
+function projectPointToSegmentXZ(p: Vec3, a: Vec3, b: Vec3): Vec3 {
+  const vx = b.x - a.x;
+  const vz = b.z - a.z;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-8) return { x: a.x, y: a.y, z: a.z };
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.z - a.z) * vz) / lenSq));
+  return {
+    x: a.x + vx * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + vz * t,
+  };
+}
+
+function buildPlinthGeometry(plinth: Plinth, stoneBucket: GeometryBucket): void {
+  const c = plinth.corners;
+  if (c.length < 4) return;
+  const baseDepth = -0.22;
+
+  // 顶面石板（CCW-from-+Y，法线朝 +Y：三点顺序 (0, 3, 2) 与 (0, 2, 1)）
+  stoneBucket.addQuad(c[0], c[3], c[2], c[1], UP);
+
+  // 四周侧面驳岸
+  for (let i = 0; i < 4; i++) {
+    const aTop = c[i];
+    const bTop = c[(i + 1) % 4];
+    const aBot: Vec3 = { x: aTop.x, y: baseDepth, z: aTop.z };
+    const bBot: Vec3 = { x: bTop.x, y: baseDepth, z: bTop.z };
+    // 外法线指向外侧：从 +Y 俯视 a->b 是 CCW，外侧在右侧，因此 (aBot, bBot, bTop, aTop) 朝外
+    stoneBucket.addQuad(aBot, bBot, bTop, aTop);
+  }
+
+  // 临水驳岸压顶条与 R2 河埠头石阶
+  for (const we of plinth.waterEdges) {
+    const dx = we.b.x - we.a.x;
+    const dz = we.b.z - we.a.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) continue;
+
+    const right: Vec3 = { x: dx / len, y: 0, z: dz / len };
+    const outward = we.outward;
+    const midX = (we.a.x + we.b.x) * 0.5;
+    const midZ = (we.a.z + we.b.z) * 0.5;
+
+    // 沿河石压顶边条
+    stoneBucket.addOrientedBox(
+      { x: midX - outward.x * 0.04, y: plinth.height + 0.015, z: midZ - outward.z * 0.04 },
+      right,
+      UP,
+      outward,
+      len * 0.5,
+      0.018,
+      0.055,
+    );
+
+    // R2 河埠头：3 级逐级入水石阶
+    if (we.hasDock) {
+      const dockWidth = Math.min(len * 0.58, 0.56);
+      for (let step = 0; step < 3; step++) {
+        const stepOut = 0.09 + step * 0.14;
+        const stepTop = plinth.height - 0.08 - step * 0.11;
+        const stepThick = 0.09;
+        stoneBucket.addOrientedBox(
+          {
+            x: midX + outward.x * stepOut,
+            y: stepTop - stepThick * 0.5,
+            z: midZ + outward.z * stepOut,
+          },
+          right,
+          UP,
+          outward,
+          dockWidth * 0.5,
+          stepThick * 0.5,
+          0.075,
+        );
+      }
+    }
+  }
+}
+
+function buildWallGeometry(
+  wall: WallSegment,
+  wallBucket: GeometryBucket,
+  roofBucket: GeometryBucket,
+  woodBucket: GeometryBucket,
+  openingBucket: GeometryBucket,
+  stoneBucket: GeometryBucket,
+): void {
+  const dx = wall.b.x - wall.a.x;
+  const dz = wall.b.z - wall.a.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) return;
+
+  const right: Vec3 = { x: dx / len, y: 0, z: dz / len };
+  const outward = wall.outward;
+  const wallThick = 0.09;
+  const midX = (wall.a.x + wall.b.x) * 0.5;
+  const midZ = (wall.a.z + wall.b.z) * 0.5;
+  const baseY = wall.a.y;
+  const midY = baseY + wall.height * 0.5;
+
+  // 主墙体（从墙脚线向内缩 wallThick）
+  const wallCenter: Vec3 = {
+    x: midX - outward.x * (wallThick * 0.5),
+    y: midY,
+    z: midZ - outward.z * (wallThick * 0.5),
+  };
+  wallBucket.addOrientedBox(
+    wallCenter,
+    right,
+    UP,
+    outward,
+    len * 0.5,
+    wall.height * 0.5,
+    wallThick * 0.5,
+  );
+
+  // R10 山墙：顶部补充三角形山花封顶
+  if (wall.kind === 'gable') {
+    const topY = baseY + wall.height;
+    const peakY = topY + RIDGE_HEIGHT * 0.96;
+    const aOut: Vec3 = { x: wall.a.x, y: topY, z: wall.a.z };
+    const bOut: Vec3 = { x: wall.b.x, y: topY, z: wall.b.z };
+    const pOut: Vec3 = { x: midX, y: peakY, z: midZ };
+    const aIn: Vec3 = {
+      x: wall.a.x - outward.x * wallThick,
+      y: topY,
+      z: wall.a.z - outward.z * wallThick,
+    };
+    const bIn: Vec3 = {
+      x: wall.b.x - outward.x * wallThick,
+      y: topY,
+      z: wall.b.z - outward.z * wallThick,
+    };
+    const pIn: Vec3 = {
+      x: midX - outward.x * wallThick,
+      y: peakY,
+      z: midZ - outward.z * wallThick,
+    };
+
+    wallBucket.addTri(aOut, bOut, pOut, outward);
+    wallBucket.addTri(bIn, aIn, pIn, { x: -outward.x, y: 0, z: -outward.z });
+    wallBucket.addQuad(aIn, aOut, pOut, pIn);
+    wallBucket.addQuad(bOut, bIn, pIn, pOut);
+  }
+
+  // R5 马头墙：两侧屋面同高时顶部升起三叠阶梯封火山墙 + 顶覆小瓦帽
+  if (wall.kind === 'party' && wall.horseHeadTop) {
+    const topY = baseY + wall.height;
+    const tiers: Array<{ widthRatio: number; height: number }> = [
+      { widthRatio: 0.98, height: RIDGE_HEIGHT * 0.65 },
+      { widthRatio: 0.64, height: RIDGE_HEIGHT * 1.08 },
+      { widthRatio: 0.34, height: RIDGE_HEIGHT * 1.42 },
+    ];
+    for (const tier of tiers) {
+      const tw = len * tier.widthRatio;
+      const th = tier.height;
+      wallBucket.addOrientedBox(
+        { x: midX, y: topY + th * 0.5, z: midZ },
+        right,
+        UP,
+        outward,
+        tw * 0.5,
+        th * 0.5,
+        0.065,
+      );
+      // 阶梯顶部小青瓦压帽
+      roofBucket.addOrientedBox(
+        { x: midX, y: topY + th + 0.025, z: midZ },
+        right,
+        UP,
+        outward,
+        tw * 0.5 + 0.03,
+        0.025,
+        0.095,
+      );
+    }
+  }
+
+  // R6 / R7 / R8 外墙开洞构件
+  if (wall.opening === 'none') return;
+
+  const surfX = midX + outward.x * 0.008;
+  const surfZ = midZ + outward.z * 0.008;
+
+  if (wall.opening === 'window') {
+    const winW = Math.min(len * 0.42, 0.38);
+    const winH = wall.height * 0.36;
+    const winY = baseY + wall.height * 0.56;
+    // 窗洞暗面
+    openingBucket.addOrientedBox(
+      { x: surfX, y: winY, z: surfZ },
+      right,
+      UP,
+      outward,
+      winW * 0.5,
+      winH * 0.5,
+      0.014,
+    );
+    // 简洁木窗框（上下横框 + 左右竖框 + 中棂）
+    const frameT = 0.028;
+    const frameDepth = 0.024;
+    woodBucket.addOrientedBox(
+      { x: surfX + outward.x * 0.01, y: winY + winH * 0.5, z: surfZ + outward.z * 0.01 },
+      right,
+      UP,
+      outward,
+      winW * 0.5 + frameT * 0.5,
+      frameT * 0.5,
+      frameDepth * 0.5,
+    );
+    woodBucket.addOrientedBox(
+      { x: surfX + outward.x * 0.01, y: winY - winH * 0.5, z: surfZ + outward.z * 0.01 },
+      right,
+      UP,
+      outward,
+      winW * 0.5 + frameT * 0.5,
+      frameT * 0.5,
+      frameDepth * 0.5,
+    );
+    for (const s of [-1, 0, 1]) {
+      woodBucket.addOrientedBox(
+        {
+          x: surfX + outward.x * 0.01 + right.x * s * (winW * 0.5),
+          y: winY,
+          z: surfZ + outward.z * 0.01 + right.z * s * (winW * 0.5),
+        },
+        right,
+        UP,
+        outward,
+        frameT * 0.4,
+        winH * 0.5,
+        frameDepth * 0.5,
+      );
+    }
+  } else if (wall.opening === 'door' || wall.opening === 'backdoor') {
+    const doorW = Math.min(len * 0.4, 0.36);
+    const doorH = wall.height * 0.64;
+    const doorY = baseY + doorH * 0.5;
+    openingBucket.addOrientedBox(
+      { x: surfX, y: doorY, z: surfZ },
+      right,
+      UP,
+      outward,
+      doorW * 0.5,
+      doorH * 0.5,
+      0.016,
+    );
+    // 门框上楣与两侧门柱
+    woodBucket.addOrientedBox(
+      { x: surfX + outward.x * 0.014, y: baseY + doorH, z: surfZ + outward.z * 0.014 },
+      right,
+      UP,
+      outward,
+      doorW * 0.5 + 0.03,
+      0.024,
+      0.026,
+    );
+    for (const s of [-1, 1]) {
+      woodBucket.addOrientedBox(
+        {
+          x: surfX + outward.x * 0.014 + right.x * s * (doorW * 0.5),
+          y: doorY,
+          z: surfZ + outward.z * 0.014 + right.z * s * (doorW * 0.5),
+        },
+        right,
+        UP,
+        outward,
+        0.02,
+        doorH * 0.5,
+        0.026,
+      );
+    }
+    // 临水后门加 2 级小石阶
+    if (wall.opening === 'backdoor') {
+      for (let st = 0; st < 2; st++) {
+        stoneBucket.addOrientedBox(
+          {
+            x: midX + outward.x * (0.08 + st * 0.1),
+            y: baseY - 0.04 - st * 0.07,
+            z: midZ + outward.z * (0.08 + st * 0.1),
+          },
+          right,
+          UP,
+          outward,
+          doorW * 0.6,
+          0.035,
+          0.055,
+        );
+      }
+    }
+  } else if (wall.opening === 'shopfront') {
+    const shopW = Math.min(len * 0.72, 0.68);
+    const shopH = wall.height * 0.68;
+    const shopY = baseY + shopH * 0.5;
+    openingBucket.addOrientedBox(
+      { x: surfX, y: shopY, z: surfZ },
+      right,
+      UP,
+      outward,
+      shopW * 0.5,
+      shopH * 0.5,
+      0.016,
+    );
+    // 铺面横楣与三根木格栅立柱
+    woodBucket.addOrientedBox(
+      { x: surfX + outward.x * 0.016, y: baseY + shopH, z: surfZ + outward.z * 0.016 },
+      right,
+      UP,
+      outward,
+      shopW * 0.5 + 0.03,
+      0.028,
+      0.03,
+    );
+    for (const ratio of [-0.5, -0.17, 0.17, 0.5]) {
+      woodBucket.addOrientedBox(
+        {
+          x: surfX + outward.x * 0.016 + right.x * shopW * ratio,
+          y: shopY,
+          z: surfZ + outward.z * 0.016 + right.z * shopW * ratio,
+        },
+        right,
+        UP,
+        outward,
+        0.018,
+        shopH * 0.5,
+        0.028,
+      );
+    }
+  } else if (wall.opening === 'balcony') {
+    // R8 美人靠：落地窗洞 + 向外挑出木廊台与栏杆 + 底部斜托
+    const balW = Math.min(len * 0.76, 0.72);
+    const winH = wall.height * 0.66;
+    openingBucket.addOrientedBox(
+      { x: surfX, y: baseY + winH * 0.5 + 0.05, z: surfZ },
+      right,
+      UP,
+      outward,
+      balW * 0.44,
+      winH * 0.46,
+      0.015,
+    );
+    const outDist = 0.18;
+    // 挑出木底板
+    woodBucket.addOrientedBox(
+      { x: midX + outward.x * (outDist * 0.5), y: baseY + 0.03, z: midZ + outward.z * (outDist * 0.5) },
+      right,
+      UP,
+      outward,
+      balW * 0.5,
+      0.028,
+      outDist * 0.5,
+    );
+    // 外沿扶手横梁
+    woodBucket.addOrientedBox(
+      { x: midX + outward.x * outDist, y: baseY + 0.27, z: midZ + outward.z * outDist },
+      right,
+      UP,
+      outward,
+      balW * 0.5,
+      0.022,
+      0.024,
+    );
+    // 栏杆立柱与底部小托撑
+    for (const ratio of [-0.46, -0.15, 0.15, 0.46]) {
+      woodBucket.addOrientedBox(
+        {
+          x: midX + outward.x * outDist + right.x * balW * ratio,
+          y: baseY + 0.15,
+          z: midZ + outward.z * outDist + right.z * balW * ratio,
+        },
+        right,
+        UP,
+        outward,
+        0.016,
+        0.12,
+        0.018,
+      );
+    }
+    for (const s of [-0.36, 0.36]) {
+      woodBucket.addBeam(
+        {
+          x: midX + right.x * balW * s,
+          y: baseY - 0.14,
+          z: midZ + right.z * balW * s,
+        },
+        {
+          x: midX + outward.x * (outDist * 0.9) + right.x * balW * s,
+          y: baseY + 0.02,
+          z: midZ + outward.z * (outDist * 0.9) + right.z * balW * s,
+        },
+        0.032,
+      );
+    }
+  }
+}
+
+function buildRoofGeometry(roof: RoofPatch, roofBucket: GeometryBucket): void {
+  const outline = roof.outline;
+  if (outline.length < 3) return;
+
+  // 计算轮廓质心
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const p of outline) {
+    cx += p.x;
+    cy += p.y;
+    cz += p.z;
+  }
+  cx /= outline.length;
+  cy /= outline.length;
+  cz /= outline.length;
+
+  const eaveThick = 0.055;
+
+  // 檐口下缘厚边（防止平视仰角看到单面屋顶穿帮）
+  for (let i = 0; i < outline.length; i++) {
+    const pA = outline[i];
+    const pB = outline[(i + 1) % outline.length];
+    const aLow: Vec3 = { x: pA.x, y: pA.y - eaveThick, z: pA.z };
+    const bLow: Vec3 = { x: pB.x, y: pB.y - eaveThick, z: pB.z };
+    roofBucket.addQuad(aLow, bLow, pB, pA);
+  }
+
+  if (roof.kind === 'spire' || roof.ridge === null) {
+    // R15 亭 / R16 阁 攒尖顶
+    const apex: Vec3 = { x: cx, y: cy + RIDGE_HEIGHT * 1.45, z: cz };
+    for (let i = 0; i < outline.length; i++) {
+      const pA = outline[i];
+      const pB = outline[(i + 1) % outline.length];
+      // CCW-from-+Y 外轮廓，(pA, apex, pB) 朝上外侧
+      roofBucket.addTri(pA, apex, pB);
+    }
+    // 攒尖宝顶
+    roofBucket.addOrientedBox(
+      { x: apex.x, y: apex.y + 0.06, z: apex.z },
+      { x: 1, y: 0, z: 0 },
+      UP,
+      { x: 0, y: 0, z: 1 },
+      0.045,
+      0.075,
+      0.045,
+    );
+  } else if (roof.kind === 'courtyard') {
+    // R11 四水归堂内坡天井：外檐 -> 屋脊环 -> 内天井檐口
+    const ridgeY = cy + RIDGE_HEIGHT * 0.92;
+    const innerEaveY = cy + 0.06;
+    const ridgeRing: Vec3[] = outline.map((p) => ({
+      x: cx + (p.x - cx) * 0.62,
+      y: ridgeY,
+      z: cz + (p.z - cz) * 0.62,
+    }));
+    const innerRing: Vec3[] = outline.map((p) => ({
+      x: cx + (p.x - cx) * 0.34,
+      y: innerEaveY,
+      z: cz + (p.z - cz) * 0.34,
+    }));
+
+    for (let i = 0; i < outline.length; i++) {
+      const next = (i + 1) % outline.length;
+      // 外坡（外檐上升至屋脊环）
+      roofBucket.addQuad(outline[i], ridgeRing[i], ridgeRing[next], outline[next]);
+      // 内坡（屋脊环向内下泻至天井口）
+      roofBucket.addQuad(ridgeRing[i], innerRing[i], innerRing[next], ridgeRing[next]);
+    }
+  } else {
+    // gable 双坡长屋 / lean_to 单坡披檐：逐边投影到屋脊线段
+    const [r0, r1] = roof.ridge;
+    for (let i = 0; i < outline.length; i++) {
+      const pA = outline[i];
+      const pB = outline[(i + 1) % outline.length];
+      const qA = projectPointToSegmentXZ(pA, r0, r1);
+      const qB = projectPointToSegmentXZ(pB, r0, r1);
+      const distQ = Math.hypot(qB.x - qA.x, qB.z - qA.z);
+      if (distQ < 1e-4) {
+        roofBucket.addTri(pA, qA, pB);
+      } else {
+        roofBucket.addQuad(pA, qA, qB, pB);
+      }
+    }
+
+    // 简洁屋脊正脊瓦条
+    roofBucket.addBeam(
+      { x: r0.x, y: r0.y + 0.025, z: r0.z },
+      { x: r1.x, y: r1.y + 0.025, z: r1.z },
+      0.065,
+    );
+  }
+
+  // 起翘檐角飞翼点缀
+  for (const corner of roof.eaveCorners) {
+    const dirX = corner.x - cx;
+    const dirZ = corner.z - cz;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const out: Vec3 = { x: dirX / len, y: 0, z: dirZ / len };
+    const right: Vec3 = { x: -out.z, y: 0, z: out.x };
+    roofBucket.addOrientedBox(
+      { x: corner.x + out.x * 0.03, y: corner.y, z: corner.z + out.z * 0.03 },
+      right,
+      UP,
+      out,
+      0.045,
+      0.026,
+      0.065,
+    );
+  }
+}
+
+function buildSupportGeometry(
+  sup: Support,
+  woodBucket: GeometryBucket,
+  stoneBucket: GeometryBucket,
+): void {
+  const { topPos, bottomPos, dir } = sup;
+
+  if (sup.kind === 'corbel') {
+    // R12 挑楼斜撑：对称双斜梁支撑挑楼底板
+    const side: Vec3 = { x: -dir.z, y: 0, z: dir.x };
+    for (const s of [-0.26, 0.26]) {
+      const start: Vec3 = {
+        x: bottomPos.x + side.x * s,
+        y: bottomPos.y,
+        z: bottomPos.z + side.z * s,
+      };
+      const end: Vec3 = {
+        x: topPos.x - dir.x * 0.16 + side.x * s,
+        y: topPos.y + 0.02,
+        z: topPos.z - dir.z * 0.16 + side.z * s,
+      };
+      woodBucket.addBeam(start, end, 0.068);
+    }
+    // 挑楼底板托梁
+    woodBucket.addOrientedBox(
+      { x: topPos.x, y: topPos.y - 0.025, z: topPos.z },
+      side,
+      UP,
+      dir,
+      0.42,
+      0.03,
+      0.42,
+    );
+  } else if (sup.kind === 'stilt') {
+    // R14 吊脚柱：4 根垂落木柱 + 中段横拉枋
+    const offsets: Array<[number, number]> = [
+      [-0.32, -0.32],
+      [0.32, -0.32],
+      [0.32, 0.32],
+      [-0.32, 0.32],
+    ];
+    const dropDepth = bottomPos.y <= 0.01 ? -0.2 : bottomPos.y;
+    for (const [ox, oz] of offsets) {
+      woodBucket.addBeam(
+        { x: topPos.x + ox, y: dropDepth, z: topPos.z + oz },
+        { x: topPos.x + ox, y: topPos.y + 0.02, z: topPos.z + oz },
+        0.062,
+      );
+    }
+    const midY = (topPos.y + Math.max(0.12, bottomPos.y)) * 0.5;
+    woodBucket.addBeam(
+      { x: topPos.x - 0.32, y: midY, z: topPos.z - 0.32 },
+      { x: topPos.x + 0.32, y: midY, z: topPos.z - 0.32 },
+      0.04,
+    );
+    woodBucket.addBeam(
+      { x: topPos.x - 0.32, y: midY, z: topPos.z + 0.32 },
+      { x: topPos.x + 0.32, y: midY, z: topPos.z + 0.32 },
+      0.04,
+    );
+  } else {
+    // R13 石拱廊桥 (arch_bridge) 与过街楼 (street_arch)
+    const spanDir = dir;
+    const widthDir: Vec3 = { x: -spanDir.z, y: 0, z: spanDir.x };
+    const halfSpan = 0.5;
+    const halfWidth = 0.44;
+    const archRise = Math.max(0.28, topPos.y - bottomPos.y - 0.14);
+    const segments = 6;
+
+    // 桥底平托石板
+    stoneBucket.addOrientedBox(
+      { x: topPos.x, y: topPos.y - 0.04, z: topPos.z },
+      spanDir,
+      UP,
+      widthDir,
+      halfSpan,
+      0.045,
+      halfWidth,
+    );
+
+    // 两侧桥墩脚
+    const pierBottom = sup.kind === 'arch_bridge' ? -0.2 : bottomPos.y;
+    const pierTop = bottomPos.y + archRise * 0.45;
+    const pierH = Math.max(0.12, pierTop - pierBottom);
+    for (const s of [-1, 1]) {
+      stoneBucket.addOrientedBox(
+        {
+          x: topPos.x + spanDir.x * s * (halfSpan - 0.08),
+          y: pierBottom + pierH * 0.5,
+          z: topPos.z + spanDir.z * s * (halfSpan - 0.08),
+        },
+        spanDir,
+        UP,
+        widthDir,
+        0.1,
+        pierH * 0.5,
+        halfWidth,
+      );
+    }
+
+    // 半圆石拱券（6 段拱石）
+    for (let i = 0; i < segments; i++) {
+      const a0 = (i / segments) * Math.PI;
+      const a1 = ((i + 1) / segments) * Math.PI;
+      const midA = (a0 + a1) * 0.5;
+      const rSpan = halfSpan - 0.06;
+      const px = topPos.x + spanDir.x * Math.cos(midA) * rSpan;
+      const pz = topPos.z + spanDir.z * Math.cos(midA) * rSpan;
+      const py = bottomPos.y + Math.sin(midA) * archRise;
+
+      const tX = -Math.sin(midA);
+      const tY = Math.cos(midA);
+      const tangent: Vec3 = { x: spanDir.x * tX, y: tY, z: spanDir.z * tX };
+      const normal: Vec3 = { x: spanDir.x * Math.cos(midA), y: Math.sin(midA), z: spanDir.z * Math.cos(midA) };
+
+      stoneBucket.addOrientedBox(
+        { x: px, y: py, z: pz },
+        tangent,
+        normal,
+        widthDir,
+        (Math.PI * rSpan) / (segments * 1.85),
+        0.055,
+        halfWidth * 0.96,
+      );
+    }
+  }
+}
+
+function buildFeatureGeometry(
+  feature: Feature,
+  massById: Map<number, Mass>,
+  woodBucket: GeometryBucket,
+  stoneBucket: GeometryBucket,
+  roofBucket: GeometryBucket,
+  waterAccentBucket: GeometryBucket,
+): void {
+  const { pos } = feature;
+
+  if (feature.kind === 'pavilion') {
+    // R15 亭：四角细木亭柱点缀
+    for (const [ox, oz] of [
+      [-0.34, -0.34],
+      [0.34, -0.34],
+      [0.34, 0.34],
+      [-0.34, 0.34],
+    ]) {
+      woodBucket.addBeam(
+        { x: pos.x + ox, y: pos.y - 0.88, z: pos.z + oz },
+        { x: pos.x + ox, y: pos.y, z: pos.z + oz },
+        0.048,
+      );
+    }
+  } else if (feature.kind === 'tower' && feature.massId !== null) {
+    // R16 阁：逐层出檐素模腰檐线
+    const mass = massById.get(feature.massId);
+    if (mass) {
+      const spanX = (mass.bounds.max.x - mass.bounds.min.x) * 0.5 + 0.14;
+      const spanZ = (mass.bounds.max.z - mass.bounds.min.z) * 0.5 + 0.14;
+      for (let i = 0; i < mass.cells.length - 1; i++) {
+        const y = mass.bounds.min.y + (i + 1) * 0.88 - 0.02;
+        roofBucket.addOrientedBox(
+          { x: pos.x, y, z: pos.z },
+          { x: 1, y: 0, z: 0 },
+          UP,
+          { x: 0, y: 0, z: 1 },
+          spanX,
+          0.032,
+          spanZ,
+        );
+      }
+    }
+  } else if (feature.kind === 'pond') {
+    // R17 池：冬末残荷细梗（绝不放盛开荷花）与水面浮叶轮廓
+    waterAccentBucket.addOrientedBox(
+      { x: pos.x, y: 0.015, z: pos.z },
+      { x: 1, y: 0, z: 0 },
+      UP,
+      { x: 0, y: 0, z: 1 },
+      0.26,
+      0.012,
+      0.26,
+    );
+    for (const [ox, oz, h] of [
+      [-0.14, -0.1, 0.24],
+      [0.12, 0.08, 0.2],
+      [0.04, -0.16, 0.17],
+    ]) {
+      waterAccentBucket.addBeam(
+        { x: pos.x + ox, y: 0.01, z: pos.z + oz },
+        { x: pos.x + ox * 1.15, y: h, z: pos.z + oz * 0.9 },
+        0.018,
+      );
+    }
+  } else if (feature.kind === 'courtyard_yard') {
+    // R18 天井院：中庭铺地方砖饰面
+    stoneBucket.addOrientedBox(
+      { x: pos.x, y: pos.y + 0.018, z: pos.z },
+      { x: 1, y: 0, z: 0 },
+      UP,
+      { x: 0, y: 0, z: 1 },
+      0.34,
+      0.018,
+      0.34,
+    );
+  }
+}
+
+/**
+ * 由骨架数据生成搭建模式的「素模外观」（docs/02 第 8 节）：
+ * 浅灰白哑光墙体（按色板做低饱和微色偏）、深青灰哑光屋面、浅石灰台基与简洁旧木构件。
+ * 采用按材质合并缓冲几何，单次重建控制在数毫秒内，调用 dispose() 释放全部自建资源。
+ */
+export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
+  const group = new THREE.Group();
+  group.name = `miniature-skeleton-rev-${skeleton.revision}`;
+
+  const massById = new Map<number, Mass>();
+  for (const m of skeleton.masses) {
+    massById.set(m.id, m);
+  }
+
+  const buckets = {
+    plinth: new GeometryBucket(),
+    wall_ink: new GeometryBucket(),
+    wall_wood: new GeometryBucket(),
+    wall_slate: new GeometryBucket(),
+    roof: new GeometryBucket(),
+    wood: new GeometryBucket(),
+    opening: new GeometryBucket(),
+    water_accent: new GeometryBucket(),
+  };
+
+  const wallBucketForPalette = (palette: PaletteId | undefined): GeometryBucket => {
+    if (palette === 'wood') return buckets.wall_wood;
+    if (palette === 'slate') return buckets.wall_slate;
+    return buckets.wall_ink;
+  };
+
+  // 1. 台基与河埠头
+  for (const plinth of skeleton.plinths) {
+    buildPlinthGeometry(plinth, buckets.plinth);
+  }
+
+  // 2. 墙段、山墙、马头墙与门窗/美人靠
+  for (const wall of skeleton.walls) {
+    const mass = massById.get(wall.massId);
+    const wb = wallBucketForPalette(mass?.palette);
+    buildWallGeometry(
+      wall,
+      wb,
+      buckets.roof,
+      buckets.wood,
+      buckets.opening,
+      buckets.plinth,
+    );
+  }
+
+  // 3. 屋面片与起翘檐角
+  for (const roof of skeleton.roofs) {
+    buildRoofGeometry(roof, buckets.roof);
+  }
+
+  // 4. 挑楼斜撑、吊脚柱、石拱廊桥与过街楼
+  for (const sup of skeleton.supports) {
+    buildSupportGeometry(sup, buckets.wood, buckets.plinth);
+  }
+
+  // 5. 亭、阁、池、天井院特征补强
+  for (const feature of skeleton.features) {
+    buildFeatureGeometry(
+      feature,
+      massById,
+      buckets.wood,
+      buckets.plinth,
+      buckets.roof,
+      buckets.water_accent,
+    );
+  }
+
+  // 创建素模哑光材质（严格低饱和、无发光、无高光）
+  const materialSpecs: Array<{
+    key: keyof typeof buckets;
+    color: number;
+    roughness: number;
+    metalness: number;
+    doubleSide?: boolean;
+  }> = [
+    { key: 'plinth', color: 0xb8bebd, roughness: 0.9, metalness: 0.02 },
+    { key: 'wall_ink', color: 0xebe8e1, roughness: 0.92, metalness: 0.0 },
+    { key: 'wall_wood', color: 0xe6ddd0, roughness: 0.92, metalness: 0.0 },
+    { key: 'wall_slate', color: 0xd6dcd9, roughness: 0.92, metalness: 0.0 },
+    { key: 'roof', color: 0x48535a, roughness: 0.86, metalness: 0.04, doubleSide: true },
+    { key: 'wood', color: 0x7c6352, roughness: 0.88, metalness: 0.02 },
+    { key: 'opening', color: 0x333d42, roughness: 0.95, metalness: 0.0 },
+    { key: 'water_accent', color: 0x6a7d78, roughness: 0.82, metalness: 0.04 },
+  ];
+
+  const createdGeometries: THREE.BufferGeometry[] = [];
+  const createdMaterials: THREE.Material[] = [];
+
+  for (const spec of materialSpecs) {
+    const geom = buckets[spec.key].toBufferGeometry();
+    if (!geom) continue;
+    const mat = new THREE.MeshStandardMaterial({
+      color: spec.color,
+      roughness: spec.roughness,
+      metalness: spec.metalness,
+      side: spec.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.name = `miniature-${spec.key}`;
+    mesh.castShadow = spec.key !== 'water_accent';
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    createdGeometries.push(geom);
+    createdMaterials.push(mat);
+  }
+
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const g of createdGeometries) {
+      g.dispose();
+    }
+    for (const m of createdMaterials) {
+      m.dispose();
+    }
+    group.clear();
+  };
+
+  return { group, dispose };
+}
