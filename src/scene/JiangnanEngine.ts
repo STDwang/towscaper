@@ -305,7 +305,7 @@ export class JiangnanEngine {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const w = Math.max(container.clientWidth, 1);
     const h = Math.max(container.clientHeight, 1);
