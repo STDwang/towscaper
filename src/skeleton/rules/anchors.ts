@@ -51,8 +51,8 @@ export function evaluateAnchors(
 
     const chimneyCount = Math.floor(candidates.length / 6);
     const ranked = [...candidates].sort((a, b) => {
-      const ha = hashU32(a.quadId, a.level, seed, 500 + mass.id);
-      const hb = hashU32(b.quadId, b.level, seed, 500 + mass.id);
+      const ha = hashU32(a.quadId, a.level, seed, 500);
+      const hb = hashU32(b.quadId, b.level, seed, 500);
       if (ha !== hb) return ha - hb;
       return a.quadId !== b.quadId ? a.quadId - b.quadId : a.level - b.level;
     });
