@@ -1,11 +1,12 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "locked_date": "2026-12-06",
   "theme": "白昼青灰烟雨 · 冬末红梅（骨架换装实景，无灯笼）",
   "notes": [
     "阈值由 docs/refs/r01~r09 实测得出（measure.py 逐图输出），区间 = 参考图实测范围向外放宽约 15%。",
     "本文件与 docs/refs/ 属于验收基准：禁止与渲染改动放在同一次提交里修改，修改需用户批准（见 docs/01 第 7 节）。",
-    "shots 段的逐镜头覆盖项由 capture.py / measure.py 在 M0 实现；在实现前只有 profiles 段生效。"
+    "shots 段的逐镜头覆盖项由 capture.py / measure.py 在 M0 实现；在实现前只有 profiles 段生效。",
+    "2026-12-07：build_overview 按 docs/refs/townscaper/ts01、ts02 实测值重定（docs/05 第 7.3 节）。旧阈值没有饱和度下限和雾感上限，放过了发白的画面。"
   ],
   "reference_baseline_files": [
     "docs/refs/r01_plum_boat_corridor.jpg",
@@ -48,7 +49,7 @@
         },
         "lum_p95": {
           "min": 0.34,
-          "max": 0.90,
+          "max": 0.9,
           "level": "WARN",
           "why": "参考图 0.362~0.871；雾天亮部来自天空与雾，不应接近纯白"
         },
@@ -84,13 +85,13 @@
         },
         "shadow_cool": {
           "min": 0.012,
-          "max": 0.10,
+          "max": 0.1,
           "level": "FAIL",
           "why": "参考图 +0.018~+0.071；暗部必须偏青冷，不得发棕发脏"
         },
         "haze": {
           "min": 0.07,
-          "max": 0.30,
+          "max": 0.3,
           "level": "FAIL",
           "why": "参考图 0.084~0.256；低于下限无雾，高于上限糊成灰板"
         },
@@ -115,13 +116,31 @@
       }
     },
     "build_overview": {
-      "description": "搭建模式俯视（素模清晰可读，雾不遮挡操作）",
+      "description": "搭建模式（彩色模型外观）。对标 Townscaper 截图 ts01/ts02 实测值。",
       "gates": {
         "lum_p50": {
-          "min": 0.30,
-          "max": 0.72,
+          "min": 0.36,
+          "max": 0.6,
           "level": "FAIL",
-          "why": "搭建视图需要清晰辨认格子、屋顶与水岸"
+          "why": "Townscaper 实测 0.485/0.514；旧版 0.66~0.69 发白"
+        },
+        "lum_p5": {
+          "min": 0.0,
+          "max": 0.4,
+          "level": "WARN",
+          "why": "Townscaper 实测 0.228/0.335；需要暗部（阴影、描边、屋面）"
+        },
+        "sat_mean": {
+          "min": 0.3,
+          "max": 0.56,
+          "level": "FAIL",
+          "why": "Townscaper 实测 0.436/0.483；旧版 0.13~0.17 没有颜色"
+        },
+        "haze": {
+          "min": 0.0,
+          "max": 0.34,
+          "level": "FAIL",
+          "why": "Townscaper 实测 0.249/0.269；旧版 0.517 蒙着一层白"
         },
         "crush_pct": {
           "min": 0.0,
@@ -131,21 +150,21 @@
         },
         "clip_hi_pct": {
           "min": 0.0,
-          "max": 3.0,
+          "max": 1.0,
           "level": "FAIL",
-          "why": "素模墙面不能过曝丢失檐口层次"
+          "why": "Townscaper 实测 0.14/0.02"
         },
         "neon_pct": {
           "min": 0.0,
-          "max": 0.3,
+          "max": 0.5,
           "level": "FAIL",
-          "why": "保持克制"
+          "why": "颜色鲜明但不荧光"
         },
         "detail": {
           "min": 0.018,
-          "max": 0.14,
+          "max": 0.12,
           "level": "FAIL",
-          "why": "体块边缘与屋面线条必须清晰"
+          "why": "Townscaper 实测 0.040/0.022；体块边缘与表面图案清晰"
         }
       }
     }
@@ -153,48 +172,111 @@
   "shots": {
     "S1_plum_boat": {
       "profile": "tour_day_mist",
-      "refs": ["r01_plum_boat_corridor.jpg"],
+      "refs": [
+        "r01_plum_boat_corridor.jpg"
+      ],
       "overrides": {
-        "plum_pct": { "min": 1.5, "max": 12.0, "level": "FAIL", "why": "r01 实测 5.46%；梅枝是这个镜头的主角" }
+        "plum_pct": {
+          "min": 1.5,
+          "max": 12.0,
+          "level": "FAIL",
+          "why": "r01 实测 5.46%；梅枝是这个镜头的主角"
+        }
       }
     },
     "S2_roof_topdown": {
       "profile": "tour_day_mist",
-      "refs": ["r02_topdown_roof_boat.jpg"],
+      "refs": [
+        "r02_topdown_roof_boat.jpg"
+      ],
       "overrides": {
-        "plum_pct": { "min": 2.0, "max": 14.0, "level": "FAIL", "why": "r02 实测 10.19%；含水面落花" },
-        "haze": { "min": 0.05, "max": 0.22, "level": "FAIL", "why": "r02 实测 0.084；俯拍镜头雾薄" }
+        "plum_pct": {
+          "min": 2.0,
+          "max": 14.0,
+          "level": "FAIL",
+          "why": "r02 实测 10.19%；含水面落花"
+        },
+        "haze": {
+          "min": 0.05,
+          "max": 0.22,
+          "level": "FAIL",
+          "why": "r02 实测 0.084；俯拍镜头雾薄"
+        }
       }
     },
     "S3_old_plum_up": {
       "profile": "tour_day_mist",
-      "refs": ["r03_old_plum_fog.jpg"],
+      "refs": [
+        "r03_old_plum_fog.jpg"
+      ],
       "overrides": {
-        "detail": { "min": 0.045, "max": 0.12, "level": "FAIL", "why": "r03 实测 0.0937；枝干剪影必须细密" },
-        "plum_pct": { "min": 0.1, "max": 8.0, "level": "WARN", "why": "r03 实测 0.13%；花小而疏" }
+        "detail": {
+          "min": 0.045,
+          "max": 0.12,
+          "level": "FAIL",
+          "why": "r03 实测 0.0937；枝干剪影必须细密"
+        },
+        "plum_pct": {
+          "min": 0.1,
+          "max": 8.0,
+          "level": "WARN",
+          "why": "r03 实测 0.13%；花小而疏"
+        }
       }
     },
     "S4_pavilion_fog": {
       "profile": "tour_day_mist",
-      "refs": ["r05_pavilion_fog_boat.jpg"],
+      "refs": [
+        "r05_pavilion_fog_boat.jpg"
+      ],
       "overrides": {
-        "haze": { "min": 0.15, "max": 0.30, "level": "FAIL", "why": "r05 实测 0.22；浓雾镜头" },
-        "plum_pct": { "min": 0.3, "max": 8.0, "level": "WARN", "why": "r05 实测 0.61%" }
+        "haze": {
+          "min": 0.15,
+          "max": 0.3,
+          "level": "FAIL",
+          "why": "r05 实测 0.22；浓雾镜头"
+        },
+        "plum_pct": {
+          "min": 0.3,
+          "max": 8.0,
+          "level": "WARN",
+          "why": "r05 实测 0.61%"
+        }
       }
     },
     "S5_rain_canal": {
       "profile": "tour_day_mist",
-      "refs": ["r07_nanxun_rain_street.jpg", "r08_nanxun_rain_canal.jpg"],
+      "refs": [
+        "r07_nanxun_rain_street.jpg",
+        "r08_nanxun_rain_canal.jpg"
+      ],
       "overrides": {
-        "haze": { "min": 0.15, "max": 0.30, "level": "FAIL", "why": "r07/r08 实测 0.239/0.256" },
-        "min_custom_area_pct": { "min": 18.0, "level": "FAIL", "why": "这是展示玩家作品的镜头，玩家建筑可见像素占比下限（ID 缓冲统计）" }
+        "haze": {
+          "min": 0.15,
+          "max": 0.3,
+          "level": "FAIL",
+          "why": "r07/r08 实测 0.239/0.256"
+        },
+        "min_custom_area_pct": {
+          "min": 18.0,
+          "level": "FAIL",
+          "why": "这是展示玩家作品的镜头，玩家建筑可见像素占比下限（ID 缓冲统计）"
+        }
       }
     },
     "S6_eave_rain_chain": {
       "profile": "tour_day_mist",
-      "refs": ["r04_rain_chain_fog.jpg", "r06_plum_branch_closeup.jpg"],
+      "refs": [
+        "r04_rain_chain_fog.jpg",
+        "r06_plum_branch_closeup.jpg"
+      ],
       "overrides": {
-        "flat_pct": { "min": 35.0, "max": 85.0, "level": "WARN", "why": "r04/r06 实测 79%/65%；浅景深特写，背景应大面积虚化留白" }
+        "flat_pct": {
+          "min": 35.0,
+          "max": 85.0,
+          "level": "WARN",
+          "why": "r04/r06 实测 79%/65%；浅景深特写，背景应大面积虚化留白"
+        }
       }
     }
   },
