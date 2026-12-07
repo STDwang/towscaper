@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { PaletteId } from '../../../game/types';
-import { LAYER_HEIGHT, levelTopY } from '../../../skeleton/constants';
+import { LAYER_HEIGHT, PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
 import {
   ROOF_EAVE_CORNER_LIFT,
   ROOF_EAVE_OVERHANG,
@@ -27,92 +27,195 @@ export interface MiniatureLookHandle {
   dispose(): void;
 }
 
-/** F1 细节线共享相机距离 uniform（由 engine.ts 每帧更新，驱动近处瓦垄/石缝在远处最先淡出） */
+/** F1/F2 共享相机距离与墨色 uniform（由 engine.ts 每帧更新） */
 export const miniatureDetailUniforms = {
   uCameraDist: { value: 18.0 },
   uInkColor: { value: new THREE.Color('#23282B') },
 };
 
+type MineralKind =
+  | 'plinth'
+  | 'wall_ink'
+  | 'wall_wood'
+  | 'wall_slate'
+  | 'roof'
+  | 'wood'
+  | 'opening'
+  | 'water_accent'
+  | 'gold'
+  | 'shore_white'
+  | 'shore_deep';
+
 /**
- * 为屋面（瓦垄）与台基（石板缝）注入 F1 第三级细节线（docs/06 第 3.2 节）：
- * - 使用屏幕空间导数 fwidth 做平滑抗锯齿（宽 ~0.8px、不透明度 45%）；
- * - 相机拉远时在 14..23 之间最先淡出，远景只留轮廓线和色块。
+ * F2 宋代工笔界画矿物颜料着色器（docs/06 第 3.3、3.4、3.6、3.7 节）：
+ * - 非写实两档光照：朝上/朝主光为本色，背光面 × 0.82 并向花青 #2F4A62 偏 8%；
+ * - 工笔晕染：屋面由屋脊向檐口渐浅、墙面檐下花青色带 + 墙根略深、台基水线加深；
+ * - 表面颜料颗粒（±3% 明度微噪）+ fwidth 抗锯齿第三级细节线（拉远 14..23 最先淡出）；
+ * - 仅泥金（gold）带极轻视角流光，其余表面零高光、零投影。
  */
-function applyDetailLinePatch(
-  mat: THREE.MeshStandardMaterial,
-  mode: 'roof' | 'plinth',
-): void {
-  mat.customProgramCacheKey = () => `miniature-detail-line-${mode}`;
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uCameraDist = miniatureDetailUniforms.uCameraDist;
-    shader.uniforms.uInkColor = miniatureDetailUniforms.uInkColor;
+function createMineralPigmentMaterial(
+  kind: MineralKind,
+  hexColor: number,
+  doubleSide = false,
+): THREE.ShaderMaterial {
+  const modeCode =
+    kind === 'roof'
+      ? 1
+      : kind === 'plinth'
+        ? 2
+        : kind === 'wall_ink'
+          ? 3
+          : kind === 'wall_slate'
+            ? 4
+            : kind === 'wall_wood'
+              ? 5
+              : kind === 'gold'
+                ? 6
+                : kind === 'shore_white' || kind === 'shore_deep'
+                  ? 7
+                  : 0;
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        varying vec3 vDetailWorldPos;
-        varying vec3 vDetailWorldNormal;`,
-      )
-      .replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
-        vDetailWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vDetailWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
-      );
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uBaseColor: { value: new THREE.Color(hexColor) },
+      uIndigoColor: { value: new THREE.Color('#2F4A62') },
+      uInkColor: miniatureDetailUniforms.uInkColor,
+      uCameraDist: miniatureDetailUniforms.uCameraDist,
+      uMode: { value: modeCode },
+      uPlinthHeight: { value: PLINTH_HEIGHT },
+      uLayerHeight: { value: LAYER_HEIGHT },
+    },
+    side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    transparent: kind === 'shore_deep',
+    depthWrite: kind !== 'shore_deep',
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBaseColor;
+      uniform vec3 uIndigoColor;
+      uniform vec3 uInkColor;
+      uniform float uCameraDist;
+      uniform float uMode;
+      uniform float uPlinthHeight;
+      uniform float uLayerHeight;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
 
-    const patternSnippet =
-      mode === 'roof'
-        ? `
-          // 屋面顺坡瓦垄细节线（垂直于斜坡水平切向，间距 0.11，fwidth 抗锯齿）
-          float upMask = smoothstep(0.25, 0.55, abs(vDetailWorldNormal.y));
-          vec2 slopeHoriz = vDetailWorldNormal.xz;
-          float sLen = length(slopeHoriz);
-          vec2 tileDir = sLen > 0.05 ? vec2(-slopeHoriz.y, slopeHoriz.x) / sLen : vec2(1.0, 0.0);
-          float coordA = dot(vDetailWorldPos.xz, tileDir) / 0.11;
-          float fwA = max(fwidth(coordA), 0.001);
-          float lineA = 1.0 - smoothstep(0.0, fwA * 0.95, abs(fract(coordA - 0.5) - 0.5));
-          // 横向搭接瓦楞（间距 0.24，更轻）
-          float coordB = vDetailWorldPos.y / 0.16;
-          float fwB = max(fwidth(coordB), 0.001);
-          float lineB = (1.0 - smoothstep(0.0, fwB * 0.9, abs(fract(coordB - 0.5) - 0.5))) * 0.45;
-          float detailMask = max(lineA, lineB) * upMask;
-        `
-        : `
-          // 台基顶面石板错缝与侧面条石缝（fwidth 抗锯齿）
-          float isTop = smoothstep(0.6, 0.85, vDetailWorldNormal.y);
-          float rowIdx = floor(vDetailWorldPos.z / 0.36);
-          float px = (vDetailWorldPos.x + mod(rowIdx, 2.0) * 0.18) / 0.36;
-          float pz = vDetailWorldPos.z / 0.36;
-          float lx = 1.0 - smoothstep(0.0, max(fwidth(px), 0.001) * 0.9, abs(fract(px - 0.5) - 0.5));
-          float lz = 1.0 - smoothstep(0.0, max(fwidth(pz), 0.001) * 0.9, abs(fract(pz - 0.5) - 0.5));
-          float topMask = max(lx, lz) * isTop;
-          float sy = vDetailWorldPos.y / 0.15;
-          float sideMask = (1.0 - smoothstep(0.0, max(fwidth(sy), 0.001) * 0.9, abs(fract(sy - 0.5) - 0.5))) * (1.0 - isTop) * 0.7;
-          float detailMask = max(topMask, sideMask);
-        `;
+      float hash31(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uCameraDist;
-        uniform vec3 uInkColor;
-        varying vec3 vDetailWorldPos;
-        varying vec3 vDetailWorldNormal;`,
-      )
-      .replace(
-        '#include <dithering_fragment>',
-        `{
-          float detailFade = 1.0 - smoothstep(14.0, 23.0, uCameraDist);
-          if (detailFade > 0.005) {
-            ${patternSnippet}
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uInkColor, clamp(detailMask * 0.45 * detailFade, 0.0, 0.45));
-          }
+      void main() {
+        // 岸线留白与深水岸带：直接平涂不吃光照，不破坏国画留白
+        if (uMode > 6.5) {
+          float alpha = uBaseColor.r > 0.7 ? 0.92 : 0.42;
+          gl_FragColor = vec4(uBaseColor, alpha);
+          return;
         }
-        #include <dithering_fragment>`,
-      );
-  };
+
+        vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(vec3(0.55, 0.78, 0.42));
+
+        // 1) 两档非写实光照（朝上/朝主光本色，背光面 *0.82 并偏 8% 花青）
+        float ndl = max(dot(N, L), N.y * 0.65);
+        float lit = smoothstep(0.08, 0.24, ndl);
+        vec3 shaded = mix(uBaseColor * 0.82, uIndigoColor, 0.08);
+        vec3 col = mix(shaded, uBaseColor, lit);
+
+        // 2) 工笔晕染（06 第 3.3 / 3.6 节）
+        if (uMode > 0.5 && uMode < 1.5) {
+          // 屋面：屋脊处最深，向檐口渐浅 22%
+          float localRoofY = fract((max(vWorldPos.y - uPlinthHeight, 0.0)) / uLayerHeight);
+          float eaveLighten = smoothstep(0.55, 0.02, localRoofY) * 0.20;
+          col = mix(col, col * 1.24 + vec3(0.03), eaveLighten);
+        } else if (uMode > 1.5 && uMode < 2.5) {
+          // 台基侧面：水线处花青加深 18%
+          float isSide = 1.0 - smoothstep(0.55, 0.85, N.y);
+          float wetBand = (1.0 - smoothstep(0.0, 0.16, vWorldPos.y)) * isSide;
+          col = mix(col, uIndigoColor, wetBand * 0.20);
+        } else if (uMode > 2.5 && uMode < 5.5) {
+          // 墙面：墙顶檐下 0.15 花青色带（14%），中段本色，墙根再略深 8%
+          float relY = max(vWorldPos.y - uPlinthHeight, 0.0);
+          float fY = fract(relY / uLayerHeight);
+          float underEaveBand = smoothstep(0.80, 0.98, fY);
+          float wallBaseBand = 1.0 - smoothstep(0.0, 0.14, fY);
+          col = mix(col, uIndigoColor, underEaveBand * 0.14);
+          col = mix(col, uIndigoColor, wallBaseBand * 0.08);
+        } else if (uMode > 5.5 && uMode < 6.5) {
+          // 泥金（gold）：唯一带极轻视角流光（06 第 3.3 / 3.7 节）
+          float rim = pow(1.0 - max(0.0, abs(dot(N, V))), 2.2);
+          col = mix(col, vec3(0.95, 0.84, 0.52), rim * 0.35 + lit * 0.15);
+        }
+
+        // 3) 矿物颜料颗粒（贴在物体世界坐标表面，±3% 微明度噪点）
+        float grain = (hash31(floor(vWorldPos * 42.0)) - 0.5) * 0.06;
+        col *= (1.0 + grain);
+
+        // 4) 第三级细节线（fwidth 抗锯齿，宽 ~0.8px，不透明度 45%，拉远 14..23 最先淡出）
+        float detailFade = 1.0 - smoothstep(14.0, 23.0, uCameraDist);
+        if (detailFade > 0.005) {
+          float detailMask = 0.0;
+          if (uMode > 0.5 && uMode < 1.5) {
+            // 屋面顺坡瓦垄（间距 0.075）
+            float upMask = smoothstep(0.25, 0.55, abs(N.y));
+            vec2 slopeHoriz = N.xz;
+            float sLen = length(slopeHoriz);
+            vec2 tileDir = sLen > 0.05 ? vec2(-slopeHoriz.y, slopeHoriz.x) / sLen : vec2(1.0, 0.0);
+            float coordA = dot(vWorldPos.xz, tileDir) / 0.085;
+            float lineA = 1.0 - smoothstep(0.0, max(fwidth(coordA), 0.001) * 0.9, abs(fract(coordA - 0.5) - 0.5));
+            detailMask = lineA * upMask;
+          } else if (uMode > 1.5 && uMode < 2.5) {
+            // 台基顶面错缝石板 + 侧面横向条石线
+            float isTop = smoothstep(0.6, 0.85, N.y);
+            float rowIdx = floor(vWorldPos.z / 0.36);
+            float px = (vWorldPos.x + mod(rowIdx, 2.0) * 0.18) / 0.36;
+            float pz = vWorldPos.z / 0.36;
+            float lx = 1.0 - smoothstep(0.0, max(fwidth(px), 0.001) * 0.85, abs(fract(px - 0.5) - 0.5));
+            float lz = 1.0 - smoothstep(0.0, max(fwidth(pz), 0.001) * 0.85, abs(fract(pz - 0.5) - 0.5));
+            float sy = vWorldPos.y / 0.14;
+            float sideLine = (1.0 - smoothstep(0.0, max(fwidth(sy), 0.001) * 0.85, abs(fract(sy - 0.5) - 0.5))) * (1.0 - isTop) * 0.7;
+            detailMask = max(max(lx, lz) * isTop, sideLine);
+          } else if (uMode > 2.5 && uMode < 3.5) {
+            // 粉墙（fen）：平涂不画砖缝，只在墙根加两三道短促横向淡墨线
+            float relY = max(vWorldPos.y - uPlinthHeight, 0.0);
+            float fY = fract(relY / uLayerHeight);
+            float baseZone = 1.0 - smoothstep(0.02, 0.13, fY);
+            float ly = relY / 0.045;
+            float hl = 1.0 - smoothstep(0.0, max(fwidth(ly), 0.001) * 0.9, abs(fract(ly - 0.5) - 0.5));
+            detailMask = hl * baseZone * 0.55;
+          } else if (uMode > 3.5 && uMode < 4.5) {
+            // 青砖墙（zhuan）：细密横线加错缝短竖线
+            float by = vWorldPos.y / 0.10;
+            float bRow = floor(by);
+            float bx = (vWorldPos.x + vWorldPos.z + mod(bRow, 2.0) * 0.11) / 0.22;
+            float ly = 1.0 - smoothstep(0.0, max(fwidth(by), 0.001) * 0.85, abs(fract(by - 0.5) - 0.5));
+            float lx = 1.0 - smoothstep(0.0, max(fwidth(bx), 0.001) * 0.85, abs(fract(bx - 0.5) - 0.5)) * 0.7;
+            detailMask = max(ly, lx) * 0.75;
+          } else if (uMode > 4.5 && uMode < 5.5) {
+            // 木楼墙（mu）：竖向板缝线，间距 0.12
+            float wx = (vWorldPos.x + vWorldPos.z) / 0.12;
+            float lx = 1.0 - smoothstep(0.0, max(fwidth(wx), 0.001) * 0.85, abs(fract(wx - 0.5) - 0.5));
+            detailMask = lx * 0.7;
+          }
+          col = mix(col, uInkColor, clamp(detailMask * 0.42 * detailFade, 0.0, 0.42));
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
 }
 
 /**
@@ -461,6 +564,8 @@ function buildPlinthGeometry(
   isOccupied: boolean,
   stoneBucket: GeometryBucket,
   openingBucket: GeometryBucket,
+  shoreWhiteBucket: GeometryBucket,
+  shoreDeepBucket: GeometryBucket,
 ): void {
   const c = plinth.corners;
   if (c.length < 4) return;
@@ -504,6 +609,22 @@ function buildPlinthGeometry(
     } else {
       stoneBucket.addQuad(bBot, aBot, aTop, bTop, outward);
     }
+
+    // F2 岸线留白（宽 0.055）+ 外侧略深水色带（宽 0.095，docs/06 第 3.5 节传统水岸画法，不进墨线缓冲）
+    const yShore = 0.012;
+    const w0 = 0.005;
+    const w1 = 0.06;
+    const w2 = 0.16;
+    const swA0x = we.a.x + outward.x * w0, swA0z = we.a.z + outward.z * w0;
+    const swB0x = we.b.x + outward.x * w0, swB0z = we.b.z + outward.z * w0;
+    const swA1x = we.a.x + outward.x * w1, swA1z = we.a.z + outward.z * w1;
+    const swB1x = we.b.x + outward.x * w1, swB1z = we.b.z + outward.z * w1;
+    const swA2x = we.a.x + outward.x * w2, swA2z = we.a.z + outward.z * w2;
+    const swB2x = we.b.x + outward.x * w2, swB2z = we.b.z + outward.z * w2;
+    shoreWhiteBucket.addUpwardTriRaw(swA0x, yShore, swA0z, swA1x, yShore, swA1z, swB1x, yShore, swB1z);
+    shoreWhiteBucket.addUpwardTriRaw(swA0x, yShore, swA0z, swB1x, yShore, swB1z, swB0x, yShore, swB0z);
+    shoreDeepBucket.addUpwardTriRaw(swA1x, yShore - 0.003, swA1z, swA2x, yShore - 0.003, swA2z, swB2x, yShore - 0.003, swB2z);
+    shoreDeepBucket.addUpwardTriRaw(swA1x, yShore - 0.003, swA1z, swB2x, yShore - 0.003, swB2z, swB1x, yShore - 0.003, swB1z);
 
     if (!isOccupied) {
       // 空台基外轮廓压顶石：外挑 0.03、厚 0.05（内收 0.05 盖住边缘，总进深 0.08）
@@ -1172,6 +1293,7 @@ function buildRoofGeometry(
   stoneBucket: GeometryBucket,
   woodBucket: GeometryBucket,
   waterAccentBucket: GeometryBucket,
+  goldBucket: GeometryBucket,
   wallBucketForPalette: (palette: PaletteId | undefined) => GeometryBucket,
 ): void {
   const cellQuads = roof.cellQuads;
@@ -1523,7 +1645,7 @@ function buildRoofGeometry(
     }
   }
 
-  // 5. 攒尖亭/阁顶部中心精致小宝顶（非檐角占位块）
+  // 5. F2 泥金点睛：P1 亭 / P2 阁攒尖顶部精致小宝顶（全画面泥金像素 < 1%）
   if (roof.kind === 'spire') {
     let cx = 0;
     let cz = 0;
@@ -1540,16 +1662,16 @@ function buildRoofGeometry(
       cx /= count;
       cz /= count;
       const apexY = baseY + roofHeightAt(roof, cx, cz);
-      const r = 0.04;
-      const tip: Vec3 = { x: cx, y: apexY + 0.14, z: cz };
+      const r = 0.044;
+      const tip: Vec3 = { x: cx, y: apexY + 0.16, z: cz };
       const b0: Vec3 = { x: cx - r, y: apexY - 0.01, z: cz - r };
       const b1: Vec3 = { x: cx + r, y: apexY - 0.01, z: cz - r };
       const b2: Vec3 = { x: cx + r, y: apexY - 0.01, z: cz + r };
       const b3: Vec3 = { x: cx - r, y: apexY - 0.01, z: cz + r };
-      addUpwardTri(roofBucket, b0, b1, tip);
-      addUpwardTri(roofBucket, b1, b2, tip);
-      addUpwardTri(roofBucket, b2, b3, tip);
-      addUpwardTri(roofBucket, b3, b0, tip);
+      addUpwardTri(goldBucket, b0, b1, tip);
+      addUpwardTri(goldBucket, b1, b2, tip);
+      addUpwardTri(goldBucket, b2, b3, tip);
+      addUpwardTri(goldBucket, b3, b0, tip);
     }
   }
 }
@@ -1814,6 +1936,9 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     wood: new GeometryBucket(),
     opening: new GeometryBucket(),
     water_accent: new GeometryBucket(),
+    gold: new GeometryBucket(64, 96),
+    shore_white: new GeometryBucket(256, 384),
+    shore_deep: new GeometryBucket(256, 384),
   };
 
   const wallBucketForPalette = (palette: PaletteId | undefined): GeometryBucket => {
@@ -1822,7 +1947,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     return buckets.wall_ink;
   };
 
-  // 1. 台基与河埠头（被 1 层房屋占据的台基格不铺石板与压顶，仅留外侧驳岸与勒脚）
+  // 1. 台基、河埠头与 F2 岸线留白带
   const occupiedPlinthQuads = new Set<number>();
   for (const m of skeleton.masses) {
     for (const cell of m.cells) {
@@ -1830,7 +1955,14 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     }
   }
   for (const plinth of skeleton.plinths) {
-    buildPlinthGeometry(plinth, occupiedPlinthQuads.has(plinth.quadId), buckets.plinth, buckets.opening);
+    buildPlinthGeometry(
+      plinth,
+      occupiedPlinthQuads.has(plinth.quadId),
+      buckets.plinth,
+      buckets.opening,
+      buckets.shore_white,
+      buckets.shore_deep,
+    );
   }
 
   // 按 (massId, level) 索引屋面片供山墙/马头墙统一采样 roofHeightAt
@@ -1866,7 +1998,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     );
   }
 
-  // 3. 屋面片、P4 露台、T1–T8 檐口与泛水线脚
+  // 3. 屋面片、P4 露台、T1–T8 檐口、泛水线脚与泥金宝顶
   for (const roof of skeleton.roofs) {
     buildRoofGeometry(
       roof,
@@ -1874,6 +2006,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       buckets.plinth,
       buckets.wood,
       buckets.water_accent,
+      buckets.gold,
       wallBucketForPalette,
     );
   }
@@ -1924,23 +2057,25 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     }
   }
 
-  // 创建素模哑光材质（严格低饱和、无发光、无高光），并标记 F1 类别 ID 与细节线着色器
+  // F2 宋代工笔界画矿物颜料色板（docs/06 第 3.3 / 3.7 节原值，零物理光照与投影）
   const materialSpecs: Array<{
     key: keyof typeof buckets;
     categoryId: number;
     color: number;
-    roughness: number;
-    metalness: number;
     doubleSide?: boolean;
+    skipGBuffer?: boolean;
   }> = [
-    { key: 'plinth', categoryId: 1, color: 0xb8bebd, roughness: 0.9, metalness: 0.02 },
-    { key: 'wall_ink', categoryId: 2, color: 0xebe8e1, roughness: 0.92, metalness: 0.0 },
-    { key: 'wall_wood', categoryId: 3, color: 0xe6ddd0, roughness: 0.92, metalness: 0.0 },
-    { key: 'wall_slate', categoryId: 4, color: 0xd6dcd9, roughness: 0.92, metalness: 0.0 },
-    { key: 'roof', categoryId: 5, color: 0x48535a, roughness: 0.86, metalness: 0.04, doubleSide: true },
-    { key: 'wood', categoryId: 6, color: 0x7c6352, roughness: 0.88, metalness: 0.02 },
-    { key: 'opening', categoryId: 7, color: 0x333d42, roughness: 0.95, metalness: 0.0 },
-    { key: 'water_accent', categoryId: 8, color: 0x6a7d78, roughness: 0.82, metalness: 0.04 },
+    { key: 'plinth', categoryId: 1, color: 0xb8c0bc },
+    { key: 'wall_ink', categoryId: 2, color: 0xeee9dc }, // 铅白 fen
+    { key: 'wall_wood', categoryId: 3, color: 0xa8623c }, // 赭石 mu
+    { key: 'wall_slate', categoryId: 4, color: 0x8e9a98 }, // 青灰 zhuan
+    { key: 'roof', categoryId: 5, color: 0x33444e, doubleSide: true }, // 黛瓦
+    { key: 'wood', categoryId: 6, color: 0x5c4638 }, // 栗木
+    { key: 'opening', categoryId: 7, color: 0x2f4a62 }, // 花青暗面
+    { key: 'water_accent', categoryId: 8, color: 0x5e9e8a }, // 石绿盆栽
+    { key: 'gold', categoryId: 9, color: 0xc9a24b, doubleSide: true }, // 泥金宝顶
+    { key: 'shore_white', categoryId: 0, color: 0xebe4d2, skipGBuffer: true }, // 岸线留白
+    { key: 'shore_deep', categoryId: 0, color: 0x53847d, skipGBuffer: true }, // 岸外略深水色
   ];
 
   const createdGeometries: THREE.BufferGeometry[] = [];
@@ -1949,20 +2084,16 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
   for (const spec of materialSpecs) {
     const geom = buckets[spec.key].toBufferGeometry();
     if (!geom) continue;
-    const mat = new THREE.MeshStandardMaterial({
-      color: spec.color,
-      roughness: spec.roughness,
-      metalness: spec.metalness,
-      side: spec.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
-    });
-    if (spec.key === 'roof' || spec.key === 'plinth') {
-      applyDetailLinePatch(mat, spec.key);
-    }
+    const mat = createMineralPigmentMaterial(spec.key, spec.color, Boolean(spec.doubleSide));
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = `miniature-${spec.key}`;
     mesh.userData.inkCategoryId = spec.categoryId;
-    mesh.castShadow = spec.key !== 'water_accent';
-    mesh.receiveShadow = true;
+    if (spec.skipGBuffer) {
+      mesh.userData.inkSkipGBuffer = true;
+      mesh.renderOrder = 3;
+    }
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
     group.add(mesh);
 
     createdGeometries.push(geom);

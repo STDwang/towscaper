@@ -41,6 +41,7 @@ import {
   type MiniatureLookHandle,
 } from './looks/miniature/buildMiniatureSkeleton';
 import { InkLinePass } from './looks/miniature/inkLinePass';
+import { createSilkWaterSystem, type SilkWaterSystem } from './looks/miniature/silkWater';
 import { createMaterialLibrary, type JiangnanMaterialLibrary } from './looks/miniature/materials';
 import {
   buildEgret,
@@ -235,9 +236,10 @@ export class JiangnanEngine {
   private rimLight: THREE.DirectionalLight;
   private nightLights: THREE.PointLight[] = [];
 
-  // Ink-Wash Sky Dome, Rippled Water & Fog
+  // Ink-Wash Sky Dome, Rippled Water & Fog (Tour/Legacy) + Silk Water (Build F2)
   private skyDome: InkSkyDome;
   private waterSystem: RippledWaterSystem;
+  private silkWater: SilkWaterSystem;
   private fog: THREE.FogExp2;
 
   // Atmospheric Particles & Living Creatures
@@ -329,8 +331,9 @@ export class JiangnanEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.98;
+    // F2：搭建模式关闭色调映射，矿物颜料按色板原值输出（入画模式切回 AgX）
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -345,9 +348,9 @@ export class JiangnanEngine {
 
     // 2. Scene, Fog & Studio PMREM Environment
     this.scene = new THREE.Scene();
-    this.scene.background = _dayBg.clone();
+    this.scene.background = new THREE.Color('#D8CBAA');
     this.fog = new THREE.FogExp2(_dayBg.getHex(), DAY_FOG_DENSITY);
-    this.scene.fog = this.fog;
+    this.scene.fog = null;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.buildEnvTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -426,12 +429,17 @@ export class JiangnanEngine {
       this.nightLights.push(pl);
     }
 
-    // 6. Jiangnan Ink-Wash Mountain Sky Dome & Translucent Rippled Water
+    // 6. Jiangnan Ink-Wash Mountain Sky Dome & Translucent Rippled Water (Legacy) + Silk Painting Water (Build F2)
     this.skyDome = createInkSkyDome();
+    this.skyDome.mesh.visible = false;
     this.scene.add(this.skyDome.mesh);
 
     this.waterSystem = createRippledWaterSystem();
+    this.waterSystem.group.visible = false;
     this.scene.add(this.waterSystem.group);
+
+    this.silkWater = createSilkWaterSystem();
+    this.scene.add(this.silkWater.group);
 
     // 7. 生成新版 6 环 470 格不规则四边形水乡网格
     this.quadGrid = createV2Grid(V2_DEFAULT_SEED);
@@ -599,6 +607,7 @@ export class JiangnanEngine {
 
     this.tiltShiftPass = new ShaderPass(TiltShiftVignetteShader);
     this.tiltShiftPass.uniforms.uResolution.value.set(w, h);
+    this.tiltShiftPass.enabled = false;
     this.composer.addPass(this.tiltShiftPass);
 
     this.composer.addPass(new OutputPass());
@@ -1551,7 +1560,25 @@ export class JiangnanEngine {
 
     const t = this.nightFactor;
 
-    // Background, Environment Intensity & FogExp2 transition
+    // F2：搭建模式采用宋代工笔界画册页（纯绢底 #D8CBAA、无雾、无天空、无雨、无投影、淡染石绿水纹）
+    if (this.viewMode === 'build') {
+      (this.scene.background as THREE.Color).set('#D8CBAA');
+      this.scene.fog = null;
+      this.skyDome.mesh.visible = false;
+      this.waterSystem.group.visible = false;
+      this.silkWater.setVisible(true);
+      this.silkWater.update(this.elapsedTime);
+      this.rainLines.visible = false;
+      this.skyLanternRoot.visible = false;
+      this.riverLanternRoot.visible = false;
+      this.smokeRoot.visible = true;
+      if (this.bloomPass) this.bloomPass.strength = 0;
+      if (this.tiltShiftPass) this.tiltShiftPass.enabled = false;
+      return;
+    }
+
+    // Background, Environment Intensity & FogExp2 transition (Tour / Legacy)
+    this.scene.fog = this.fog;
     _tmpColor.copy(_dayBg).lerp(_nightBg, t);
     (this.scene.background as THREE.Color).copy(_tmpColor);
     this.scene.environmentIntensity = THREE.MathUtils.lerp(0.36, 0.1, t);
@@ -1967,6 +1994,8 @@ export class JiangnanEngine {
       this.rimLight.visible = false;
       this.skyDome.mesh.visible = false;
       this.waterSystem.group.visible = false;
+      this.silkWater.setVisible(false);
+      this.scene.fog = this.fog;
       this.reflectionGroup.visible = false;
       for (const r of this.ripples) {
         r.active = false;
@@ -1994,15 +2023,18 @@ export class JiangnanEngine {
       this.overcastLighting.disable();
       this.fogLayers.disable();
       this.cineWater.setVisible(false);
-      this.waterSystem.group.visible = true;
+      this.waterSystem.group.visible = false;
+      this.silkWater.setVisible(true);
       this.reflectionGroup.visible = true;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.98;
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+      this.scene.fog = null;
+      (this.scene.background as THREE.Color).set('#D8CBAA');
       this.scene.environment = this.buildEnvTexture;
       this.keyLight.visible = true;
       this.hemiLight.visible = true;
       this.rimLight.visible = true;
-      this.skyDome.mesh.visible = true;
+      this.skyDome.mesh.visible = false;
       this.setLanternMeshesVisible(true);
       if (this.savedBuildCamera) {
         this.camera.fov = this.savedBuildCamera.fov;
@@ -2191,6 +2223,7 @@ export class JiangnanEngine {
     }
     this.skyDome.dispose();
     this.waterSystem.dispose();
+    this.silkWater.dispose();
     this.geos.dispose();
     this.materials.dispose();
     this.textures.dispose();

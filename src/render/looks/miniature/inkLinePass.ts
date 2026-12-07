@@ -45,6 +45,7 @@ const InkCompositeShader = {
     uCameraFar: { value: 220.0 },
     uCameraDist: { value: 18.0 },
     uInkColor: { value: new THREE.Color('#23282B') },
+    uSilkColor: { value: new THREE.Color('#D8CBAA') },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -63,6 +64,7 @@ const InkCompositeShader = {
     uniform float uCameraFar;
     uniform float uCameraDist;
     uniform vec3 uInkColor;
+    uniform vec3 uSilkColor;
     varying vec2 vUv;
 
     float linearizeDepth(float d) {
@@ -77,20 +79,32 @@ const InkCompositeShader = {
       return 1.0 + 0.15 * w;
     }
 
+    // F2 绢本经纬纹理（固定在屏幕像素空间，不随相机移动，docs/06 第 3.5 节）
+    vec3 sampleSilkPaper(vec2 uv) {
+      vec2 px = uv * uResolution;
+      float warp = sin(px.x * 1.55) * 0.5 + 0.5;
+      float weft = sin(px.y * 1.48) * 0.5 + 0.5;
+      float weave = (warp * 0.55 + weft * 0.45 - 0.5) * 0.032;
+      // 极轻的古绢云母暖暗微起伏
+      float aged = sin(uv.x * 7.3 + cos(uv.y * 5.9)) * 0.012;
+      return uSilkColor * (1.0 + weave + aged);
+    }
+
     void main() {
       vec4 baseColor = texture2D(tDiffuse, vUv);
+      vec3 silkBg = sampleSilkPaper(vUv);
 
       // 按 1080p 基准缩放采样半径，使轮廓线约 1.6px、结构线约 1.0px，且在 1.5x G-Buffer 上做平滑抗锯齿
       float resScale = uResolution.y / 1080.0;
       vec2 texelOut = (vec2(1.0) / uResolution) * (0.8 * resScale);
       vec2 texelStr = (vec2(1.0) / uResolution) * (0.5 * resScale);
+      vec2 texelPool = (vec2(1.0) / uResolution) * (2.2 * resScale);
 
       vec4 c0 = texture2D(tGBuffer, vUv);
       float id0 = c0.a;
       vec3 n0 = normalize(c0.rgb * 2.0 - 1.0);
       float z0 = linearizeDepth(texture2D(tDepth, vUv).r);
 
-      // 8 邻域采样（轮廓线用 1.6px 直径，结构线用 1.0px 直径）
       vec2 offs[8];
       offs[0] = vec2( 1.0,  0.0);
       offs[1] = vec2(-1.0,  0.0);
@@ -105,48 +119,65 @@ const InkCompositeShader = {
       float depthAcc = 0.0;
       float idAcc = 0.0;
       float normalAcc = 0.0;
+      float poolAcc = 0.0;
       float anyObj = id0 > 0.01 ? 1.0 : 0.0;
 
       for (int i = 0; i < 8; i++) {
-        // 1) 轮廓线采样（背景分界 / 深度跳变 / 物体类别分界）
         vec2 uvO = vUv + offs[i] * texelOut;
         vec4 cO = texture2D(tGBuffer, uvO);
         float idO = cO.a;
         if (idO > 0.01) anyObj = 1.0;
 
-        // 物体与水面/背景分界
         float bgDiff = abs(step(0.01, id0) - step(0.01, idO));
         silhouetteAcc += bgDiff;
 
-        // 物体之间深度不连续（遮挡轮廓）
         if (id0 > 0.01 && idO > 0.01) {
           float zO = linearizeDepth(texture2D(tDepth, uvO).r);
           float relZ = abs(z0 - zO) / max(z0, 1.0);
           depthAcc = max(depthAcc, smoothstep(0.014, 0.036, relZ));
 
-          // 不同类别物体交界（如屋面与白墙、木栏杆与白墙、台基与白墙）
           float idDiff = abs(id0 - idO);
           if (idDiff > 0.03) {
             idAcc += 1.0;
           }
         }
 
-        // 2) 结构线采样（同物体上面与面的法线转折：墙角、屋脊、檐口、台基阶梯）
         if (id0 > 0.01) {
           vec2 uvS = vUv + offs[i] * texelStr;
           vec4 cS = texture2D(tGBuffer, uvS);
           if (cS.a > 0.01 && abs(cS.a - id0) <= 0.03) {
             vec3 nS = normalize(cS.rgb * 2.0 - 1.0);
             float nd = 1.0 - max(0.0, dot(n0, nS));
-            // 阈值避开 6x6 屋面细分微坡差 (< 0.14)，精准拾取墙角/屋脊/檐口折线
             normalAcc = max(normalAcc, smoothstep(0.20, 0.48, nd));
+          }
+
+          // F2 边缘积色检测（靠近墨线 2~3 像素内，docs/06 第 3.3 节）
+          vec2 uvP = vUv + offs[i] * texelPool;
+          vec4 cP = texture2D(tGBuffer, uvP);
+          if (cP.a <= 0.01 || abs(cP.a - id0) > 0.03) {
+            poolAcc += 1.0;
           }
         }
       }
 
+      // F2 画面四周约 8% 纯绢底留白边（仅作用于非建筑水面区域，柔和有机水渍过渡）
+      float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+      float marginJitter = sin(vUv.x * 19.0 + vUv.y * 13.0) * 0.012 + cos(vUv.y * 23.0 - vUv.x * 11.0) * 0.008;
+      float borderMask = 1.0 - smoothstep(0.055, 0.115, edgeDist + marginJitter);
+
+      vec3 rgb = baseColor.rgb;
       if (anyObj < 0.5) {
-        gl_FragColor = baseColor;
+        // 水面与背景区域叠加极轻的固定屏幕绢纹，并在四周 8% 平滑褪回纯绢本底色
+        vec3 tintedSilk = mix(rgb, rgb * (silkBg / max(uSilkColor, vec3(0.001))), 0.65);
+        rgb = mix(tintedSilk, silkBg, borderMask);
+        gl_FragColor = vec4(rgb, baseColor.a);
         return;
+      }
+
+      // 建筑色块边缘积色（靠近墨线 2~3px 加深 6%）与极轻绢本透底感
+      if (id0 > 0.01) {
+        float edgePool = smoothstep(0.5, 3.0, poolAcc);
+        rgb *= (1.0 - edgePool * 0.06);
       }
 
       // 轮廓线（100% 不透明度，拉远始终保留）
@@ -159,7 +190,7 @@ const InkCompositeShader = {
       float structMask = normalAcc * 0.70 * structFade;
 
       float inkAlpha = clamp(max(outlineMask, structMask) * brushVariation(vUv), 0.0, 0.96);
-      vec3 finalRgb = mix(baseColor.rgb, uInkColor, inkAlpha);
+      vec3 finalRgb = mix(rgb, uInkColor, inkAlpha);
       gl_FragColor = vec4(finalRgb, baseColor.a);
     }
   `,
@@ -264,8 +295,14 @@ export class InkLinePass extends Pass {
     this.scene.fog = null;
 
     const swappedMeshes: Array<{ mesh: THREE.Mesh; mat: THREE.Material | THREE.Material[] }> = [];
+    const hiddenSkipMeshes: THREE.Mesh[] = [];
     this.worldGroup.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+      if (obj.userData.inkSkipGBuffer) {
+        hiddenSkipMeshes.push(obj);
+        obj.visible = false;
+        return;
+      }
       const catId = typeof obj.userData.inkCategoryId === 'number' ? obj.userData.inkCategoryId : 1;
       const origMat = obj.material;
       const isDouble =
@@ -286,6 +323,9 @@ export class InkLinePass extends Pass {
     // 还原原材质与场景可见性
     for (let i = 0; i < swappedMeshes.length; i++) {
       swappedMeshes[i].mesh.material = swappedMeshes[i].mat;
+    }
+    for (let i = 0; i < hiddenSkipMeshes.length; i++) {
+      hiddenSkipMeshes[i].visible = true;
     }
     for (let i = 0; i < prevVisibility.length; i++) {
       prevVisibility[i].obj.visible = prevVisibility[i].vis;
