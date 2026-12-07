@@ -60,15 +60,32 @@ export interface WallSegment {
   horseHeadTop?: boolean; // R5 分户墙顶部升出马头墙标记
 }
 
+export type RoofEdgeKind = 'eave' | 'gable' | 'abut';
+
+export interface RoofEdge {
+  a: Vec3;
+  b: Vec3;
+  outward: Vec3;
+  kind: RoofEdgeKind;
+}
+
+export interface RoofCellQuad {
+  quadId: number;
+  corners: [Vec3, Vec3, Vec3, Vec3];
+}
+
 export interface RoofPatch {
   id: number;
   massId: number;
   level: number;
+  baseY?: number;
   outline: Vec3[]; // 檐口轮廓，逆时针
   ridge: [Vec3, Vec3] | null; // 攒尖顶为 null
   kind: 'gable' | 'lean_to' | 'courtyard' | 'spire';
   eaveCorners: Vec3[]; // 起翘檐角的位置
   cellIds: number[]; // 组成该屋面片的 quadId 列表
+  edges?: RoofEdge[]; // B1 高度场屋面边界分类（eave / gable / abut）
+  cellQuads?: RoofCellQuad[]; // B1 6x6 细分屋面用的每格四角坐标
 }
 
 export interface Support {

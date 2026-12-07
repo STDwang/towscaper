@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { createV2Grid, createV2RandomIsland } from '../../../game/islands';
 import { evaluateSkeleton } from '../../../skeleton/evaluate';
 import { buildAllGalleryFixtures } from '../../../skeleton/galleryFixtures';
-import { PLINTH_HEIGHT } from '../../../skeleton/constants';
+import { PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
+import { ROOF_MAX_HEIGHT, distPointToSegment2D, roofHeightAt, roofWorldYAt } from '../../../skeleton/roofField';
 import { buildMiniatureLook } from './buildMiniatureSkeleton';
 
 const FIXTURES = buildAllGalleryFixtures();
@@ -185,34 +186,200 @@ test('[05-7.1] 无占位几何：eaveCorners 不生成独立小方块装饰', ()
   assert.equal(hasTinyBoxAtCorner, false, 'C04 檐角仍存在独立小方块占位几何（诊断项 S3）');
 });
 
-test('[05-7.1] 屋面朝上与墙不穿顶：L 形(C06)与长屋(C04)墙体顶点不刺穿屋面', () => {
-  // 当前旧实现山墙独立算三角，B1 改高度场屋面后应彻底消除穿刺；此处记录精确基线状态
-  const roofFieldExists = false;
-  const c06 = CASES.find((c) => c.label === 'C06')!;
-  const built = buildMiniatureLook(c06.skeleton);
-  const roofMeshes = collectMeshes(built.group).filter((m) => m.name.toLowerCase().includes('roof'));
-  let badUpNormal = 0;
+test('[05-7.1] 屋面朝上与墙不穿顶：全 42 组屋面上表面法线 n.y > 0.2 且山墙/马头墙顶点不刺穿高度场屋面', () => {
+  const violations: string[] = [];
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   const ab = new THREE.Vector3(), ac = new THREE.Vector3(), n = new THREE.Vector3();
-  for (const mesh of roofMeshes) {
-    const pos = mesh.geometry.getAttribute('position');
-    const idx = mesh.geometry.getIndex();
-    if (!pos) continue;
-    const triCount = idx ? idx.count / 3 : pos.count / 3;
-    for (let t = 0; t < triCount; t++) {
-      const i0 = idx ? idx.getX(t * 3) : t * 3;
-      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
-      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-      a.fromBufferAttribute(pos, i0);
-      b.fromBufferAttribute(pos, i1);
-      c.fromBufferAttribute(pos, i2);
-      n.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a)).normalize();
-      // 顶面三角形（位于屋檐以上且非垂直封边）法线应严格朝上 y > 0.2
-      if (Math.abs(n.y) > 0.05 && n.y < 0.2 && n.y > -0.95) {
-        badUpNormal++;
+
+  for (const mc of CASES) {
+    if (mc.skeleton.roofs.length === 0) continue;
+    const built = buildMiniatureLook(mc.skeleton);
+    const meshes = collectMeshes(built.group);
+    const roofMeshes = meshes.filter((m) => m.name.toLowerCase().includes('roof'));
+    const wallMeshes = meshes.filter((m) => m.name.toLowerCase().includes('wall'));
+
+    // 1) 屋面上表面法线 n.y > 0.2（排除垂直封边 |n.y| <= 0.05 与檐底封口 n.y < -0.2）
+    for (const mesh of roofMeshes) {
+      const pos = mesh.geometry.getAttribute('position');
+      const idx = mesh.geometry.getIndex();
+      if (!pos) continue;
+      const triCount = idx ? idx.count / 3 : pos.count / 3;
+      for (let t = 0; t < triCount; t++) {
+        const i0 = idx ? idx.getX(t * 3) : t * 3;
+        const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+        a.fromBufferAttribute(pos, i0);
+        b.fromBufferAttribute(pos, i1);
+        c.fromBufferAttribute(pos, i2);
+        n.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a));
+        const len = n.length();
+        if (len < 1e-8) continue;
+        n.divideScalar(len);
+        if (n.y > 0.05 && n.y <= 0.2) {
+          violations.push(`${mc.label} 屋面上表面法线偏斜 n.y=${n.y.toFixed(3)} <= 0.2`);
+          break;
+        }
+      }
+    }
+
+    // 2) 墙不穿顶：收集每层屋面的山墙与马头墙线段，校验墙体 Mesh 顶点高度不超限
+    const matouWallsByLevel = new Map<number, typeof mc.skeleton.walls>();
+    for (const w of mc.skeleton.walls) {
+      if (!(w.kind === 'party' && w.horseHeadTop)) continue;
+      const list = matouWallsByLevel.get(w.level);
+      if (list) list.push(w);
+      else matouWallsByLevel.set(w.level, [w]);
+    }
+
+    for (const roof of mc.skeleton.roofs) {
+      const baseY = roof.baseY ?? levelTopY(roof.level);
+      const cellQuads = roof.cellQuads ?? [];
+      const levelMatou = matouWallsByLevel.get(roof.level) ?? [];
+      // 计算该屋面片在 XZ 的包围盒以快速过滤
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const cq of cellQuads) {
+        for (const p of cq.corners) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+        }
+      }
+      // 若存在更高楼层的体块，跳过靠近更高楼层外墙处的顶点（属于上层楼墙，非本层屋面下的山墙）
+      const upperWallQuads = new Set<number>();
+      for (const m of mc.skeleton.masses) {
+        for (const cell of m.cells) {
+          if (cell.y > roof.level) upperWallQuads.add(cell.quadId);
+        }
+      }
+
+      for (const mesh of wallMeshes) {
+        const pos = mesh.geometry.getAttribute('position');
+        if (!pos) continue;
+        for (let i = 0; i < pos.count; i++) {
+          const vx = pos.getX(i);
+          const vy = pos.getY(i);
+          const vz = pos.getZ(i);
+          if (vy <= baseY + 0.02 || vy > baseY + ROOF_MAX_HEIGHT + 0.25) continue;
+          if (vx < minX - 0.05 || vx > maxX + 0.05 || vz < minZ - 0.05 || vz > maxZ + 0.05) continue;
+
+          // 判断点是否落在本屋面片的某个格内（或边界上）
+          let insideRoof = false;
+          let nearUpper = false;
+          for (const cq of cellQuads) {
+            const [c0, c1, c2, c3] = cq.corners;
+            if (
+              pointInTri2D(vx, vz, c0.x, c0.z, c1.x, c1.z, c2.x, c2.z) ||
+              pointInTri2D(vx, vz, c0.x, c0.z, c2.x, c2.z, c3.x, c3.z)
+            ) {
+              insideRoof = true;
+              break;
+            }
+          }
+          if (!insideRoof) continue;
+
+          // 若该顶点在更高一层体块的边界上（例如阶梯屋面相邻的高层墙），跳过
+          for (const qid of upperWallQuads) {
+            const uq = mc.grid.quads[qid];
+            for (let ei = 0; ei < 4; ei++) {
+              const p0 = uq.verts[ei];
+              const p1 = uq.verts[(ei + 1) % 4];
+              if (distPointToSegment2D(vx, vz, p0.x, p0.z, p1.x, p1.z) < 0.12) {
+                nearUpper = true;
+                break;
+              }
+            }
+            if (nearUpper) break;
+          }
+          if (nearUpper) continue;
+
+          const roofY = roofWorldYAt(roof, vx, vz);
+          let isMatou = false;
+          let matouMaxRoofY = roofY;
+          for (const mw of levelMatou) {
+            if (distPointToSegment2D(vx, vz, mw.a.x, mw.a.z, mw.b.x, mw.b.z) < 0.12) {
+              isMatou = true;
+              // 马头墙位于两片异色屋面之间，其顶高按两侧相邻同层屋面的最高值 + 0.18 生成
+              const mwMidX = (mw.a.x + mw.b.x) * 0.5;
+              const mwMidZ = (mw.a.z + mw.b.z) * 0.5;
+              for (const other of mc.skeleton.roofs) {
+                if (other.level !== roof.level || !other.edges) continue;
+                let touches = false;
+                for (const e of other.edges) {
+                  if (distPointToSegment2D(mwMidX, mwMidZ, e.a.x, e.a.z, e.b.x, e.b.z) < 0.08) {
+                    touches = true;
+                    break;
+                  }
+                }
+                if (touches) {
+                  const oy = roofWorldYAt(other, vx, vz);
+                  if (oy > matouMaxRoofY) matouMaxRoofY = oy;
+                }
+              }
+              break;
+            }
+          }
+          const limitY = isMatou ? matouMaxRoofY + 0.19 : roofY + 0.002;
+          if (vy > limitY) {
+            violations.push(
+              `${mc.label} roof#${roof.id} 墙顶点 (${vx.toFixed(2)},${vy.toFixed(3)},${vz.toFixed(2)}) 刺穿屋面 (roofY=${roofY.toFixed(3)}, limit=${limitY.toFixed(3)})`,
+            );
+            break;
+          }
+        }
+      }
+    }
+
+    built.dispose();
+  }
+  assert.equal(violations.length, 0, `屋面朝上与墙不穿顶校验失败 (${violations.length} 处):\n${violations.slice(0, 6).join('\n')}`);
+});
+
+test('[05-7.1] 屋面连续：相邻格公共边双线性细分采样高度完全一致', () => {
+  const violations: string[] = [];
+  const N = 6;
+
+  for (const mc of CASES) {
+    for (const roof of mc.skeleton.roofs) {
+      const cellQuads = roof.cellQuads ?? [];
+      if (cellQuads.length < 2) continue;
+
+      // 用无向边键记录已见过的边及其 7 个采样高度
+      const edgeSamples = new Map<string, number[]>();
+      for (const cq of cellQuads) {
+        const cs = cq.corners;
+        for (let ei = 0; ei < 4; ei++) {
+          const a = cs[ei];
+          const b = cs[(ei + 1) % 4];
+          const ka = `${Math.round(a.x * 10000)},${Math.round(a.z * 10000)}`;
+          const kb = `${Math.round(b.x * 10000)},${Math.round(b.z * 10000)}`;
+          const reversed = ka > kb;
+          const p0 = reversed ? b : a;
+          const p1 = reversed ? a : b;
+          const key = reversed ? `${kb}|${ka}` : `${ka}|${kb}`;
+
+          const hs: number[] = [];
+          for (let s = 0; s <= N; s++) {
+            const t = s / N;
+            const x = p0.x + (p1.x - p0.x) * t;
+            const z = p0.z + (p1.z - p0.z) * t;
+            hs.push(roofHeightAt(roof, x, z));
+          }
+
+          const prev = edgeSamples.get(key);
+          if (prev) {
+            for (let s = 0; s <= N; s++) {
+              if (Math.abs(prev[s] - hs[s]) > 1e-6) {
+                violations.push(`${mc.label} roof#${roof.id} 公共边采样高度不一致 diff=${Math.abs(prev[s] - hs[s])}`);
+                break;
+              }
+            }
+          } else {
+            edgeSamples.set(key, hs);
+          }
+        }
       }
     }
   }
-  built.dispose();
-  assert.equal(roofFieldExists, true, `尚未使用高度场屋面 roofHeightAt 统一约束墙顶与屋面（C06 异常法线三角=${badUpNormal}）`);
+  assert.equal(violations.length, 0, `屋面连续校验失败 (${violations.length} 处):\n${violations.slice(0, 6).join('\n')}`);
 });

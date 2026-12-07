@@ -8,7 +8,7 @@ import {
   RIDGE_HEIGHT,
   levelTopY,
 } from '../constants';
-import type { Anchor, Feature, Mass, RoofPatch, Vec3 } from '../types';
+import type { Anchor, Feature, Mass, RoofCellQuad, RoofEdge, RoofPatch, Vec3 } from '../types';
 import { isTowerMass } from './features';
 import { wallEdgeKey, type WallRecord } from './walls';
 
@@ -19,6 +19,8 @@ export interface RoofEvaluationResult {
 }
 
 interface BoundaryHalfEdge {
+  quadId: number;
+  edgeIdx: number;
   vA: number;
   vB: number;
   pA: Vec2;
@@ -267,6 +269,8 @@ export function evaluateRoofs(
             }
 
             const he: BoundaryHalfEdge = {
+              quadId: qid,
+              edgeIdx: ei,
               vA: edge.vA,
               vB: edge.vB,
               pA: q.verts[ei],
@@ -501,15 +505,86 @@ export function evaluateRoofs(
           }
         }
 
+        // B1：按 docs/05 第 4.2 节生成高度场边界分类 edges（eave / gable / abut）与每格四角 cellQuads
+        const baseY = levelTopY(level);
+        const cos35 = Math.cos((35 * Math.PI) / 180);
+        const roofEdges: RoofEdge[] = [];
+        for (const he of boundaryEdges) {
+          const rec = wallRecordByKey.get(wallEdgeKey(he.quadId, level, he.edgeIdx));
+          let eKind: RoofEdge['kind'] = 'eave';
+          if (he.againstHighWall) {
+            eKind = 'abut';
+          } else if (rec && rec.segment.kind === 'party') {
+            eKind = 'gable';
+          } else if (
+            (kind === 'gable' || kind === 'lean_to') &&
+            patchCells.length > 1 &&
+            !hasInteriorCell &&
+            ridgeDir !== null
+          ) {
+            const align = Math.abs(he.outward.x * ridgeDir.x + he.outward.z * ridgeDir.z);
+            if (align >= cos35) {
+              eKind = 'gable';
+            }
+          }
+          roofEdges.push({
+            a: { x: he.pA.x, y: baseY, z: he.pA.z },
+            b: { x: he.pB.x, y: baseY, z: he.pB.z },
+            outward: { x: he.outward.x, y: 0, z: he.outward.z },
+            kind: eKind,
+          });
+        }
+
+        // R11 合院天井：若存在四邻都在屋面片内的内部格，挖空该内部格并将其四边作为内环 eave 边
+        const interiorCellSet = new Set<number>();
+        if (kind === 'courtyard') {
+          for (const qid of patchCells) {
+            const q = grid.quads[qid];
+            if (q.edges.every((e) => e.neighborId !== null && patchSet.has(e.neighborId))) {
+              interiorCellSet.add(qid);
+              for (let ei = 0; ei < 4; ei++) {
+                const pA = q.verts[ei];
+                const pB = q.verts[(ei + 1) % 4];
+                const nOut = quadEdgeOutwardNormal(q, ei);
+                // 内环面向天井中心，法线指向内部格中心
+                roofEdges.push({
+                  a: { x: pB.x, y: baseY, z: pB.z },
+                  b: { x: pA.x, y: baseY, z: pA.z },
+                  outward: { x: -nOut.x, y: 0, z: -nOut.z },
+                  kind: 'eave',
+                });
+              }
+            }
+          }
+        }
+
+        const cellQuads: RoofCellQuad[] = patchCells
+          .filter((qid) => !interiorCellSet.has(qid))
+          .map((qid) => {
+            const q = grid.quads[qid];
+            return {
+              quadId: qid,
+              corners: [
+                { x: q.verts[0].x, y: baseY, z: q.verts[0].z },
+                { x: q.verts[1].x, y: baseY, z: q.verts[1].z },
+                { x: q.verts[2].x, y: baseY, z: q.verts[2].z },
+                { x: q.verts[3].x, y: baseY, z: q.verts[3].z },
+              ],
+            };
+          });
+
         roofs.push({
           id: nextRoofId++,
           massId: mass.id,
           level,
+          baseY,
           outline,
           ridge,
           kind,
           eaveCorners,
           cellIds: patchCells,
+          edges: roofEdges,
+          cellQuads,
         });
       }
     }
