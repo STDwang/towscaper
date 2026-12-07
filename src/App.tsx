@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HudOverlay } from './components/HudOverlay';
 import {
+  DEFAULT_PALETTE_ID,
   WONDER_CATALOG,
   type PaletteId,
   type ToolMode,
@@ -15,7 +16,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const photoHintTimerRef = useRef<number | null>(null);
 
-  const [palette, setPalette] = useState<PaletteId>('ink');
+  const [palette, setPalette] = useState<PaletteId>(DEFAULT_PALETTE_ID);
   const [toolMode, setToolMode] = useState<ToolMode>('build');
   const [muted, setMuted] = useState(false);
   const [photoMode, setPhotoMode] = useState(false);
@@ -37,7 +38,7 @@ export default function App() {
 
     document.body.dataset.state = 'playing';
     document.body.dataset.atmosphere = 'rain';
-    document.body.style.backgroundColor = '#D8E4E6';
+    document.body.style.backgroundColor = '#D8CBAA';
 
     const engine = new JiangnanEngine(mountEl, {
       onStatsChange: ({

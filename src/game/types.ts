@@ -1,4 +1,54 @@
-export type PaletteId = 'ink' | 'wood' | 'slate';
+/** docs/06 第 3.3 节：12 套江南建筑套色（墙 / 瓦 / 木联动） */
+export type CanonicalPaletteId =
+  | 'fen'
+  | 'zhu'
+  | 'qing'
+  | 'lv'
+  | 'xiang'
+  | 'huang'
+  | 'hong'
+  | 'mu'
+  | 'zhuan'
+  | 'yan'
+  | 'hua'
+  | 'mo';
+
+/** 兼容旧存档与历史测试的 3 个旧编号（ink->fen, slate->zhuan, wood->mu） */
+export type LegacyPaletteId = 'ink' | 'wood' | 'slate';
+
+export type PaletteId = CanonicalPaletteId | LegacyPaletteId;
+
+export const CANONICAL_PALETTE_IDS: readonly CanonicalPaletteId[] = [
+  'fen',
+  'zhu',
+  'qing',
+  'lv',
+  'xiang',
+  'huang',
+  'hong',
+  'mu',
+  'zhuan',
+  'yan',
+  'hua',
+  'mo',
+] as const;
+
+export const DEFAULT_PALETTE_ID: CanonicalPaletteId = 'zhu';
+
+export function normalizePaletteId(id: PaletteId | undefined): CanonicalPaletteId {
+  if (!id || id === 'ink') return 'fen';
+  if (id === 'slate') return 'zhuan';
+  if (id === 'wood') return 'mu';
+  return id;
+}
+
+/** 实景外观兼容映射：将 12 套色就近映射到原有 3 套实景材质（docs/05 第 5.1 节） */
+export function toLegacyPaletteId(id: PaletteId | undefined): LegacyPaletteId {
+  const c = normalizePaletteId(id);
+  if (c === 'mu' || c === 'xiang' || c === 'huang' || c === 'hong' || c === 'yan') return 'wood';
+  if (c === 'zhuan' || c === 'hua' || c === 'mo' || c === 'qing' || c === 'lv') return 'slate';
+  return 'ink';
+}
 
 export type AtmosphereMode = 'rain' | 'lantern';
 
@@ -141,12 +191,17 @@ export interface WonderMeta {
 export interface PaletteSpec {
   id: PaletteId;
   name: string;
+  archetype?: string;
   wall: string;
   roofPrimary: string;
   roofSecondary: string;
   wood: string;
   stone: string;
-  swatchColors: [string, string];
+  swatchColors: [string, string] | [string, string, string];
+  /** 表面细节线类别：fen 粉墙平涂 / zhuan 青砖错缝 / mu 木板竖缝 */
+  wallPattern?: 'fen' | 'zhuan' | 'mu';
+  /** 红墙套色开启泥金门钉/匾额点缀 */
+  goldAccent?: boolean;
 }
 
 export const WONDER_CATALOG: WonderMeta[] = [
@@ -180,35 +235,157 @@ export const WONDER_CATALOG: WonderMeta[] = [
   },
 ];
 
+const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
+  fen: {
+    id: 'fen',
+    name: '粉墙黛瓦',
+    archetype: '民居',
+    wall: '#EEE9DC',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#5C4638',
+    stone: '#8E9A98',
+    swatchColors: ['#EEE9DC', '#33444E', '#5C4638'],
+    wallPattern: 'fen',
+  },
+  zhu: {
+    id: 'zhu',
+    name: '粉墙朱栏',
+    archetype: '临水酒楼',
+    wall: '#EEE9DC',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#C2452F',
+    stone: '#8E9A98',
+    swatchColors: ['#EEE9DC', '#33444E', '#C2452F'],
+    wallPattern: 'fen',
+  },
+  qing: {
+    id: 'qing',
+    name: '青瓦朱楹',
+    archetype: '楼阁',
+    wall: '#EEE9DC',
+    roofPrimary: '#3C6E9A',
+    roofSecondary: '#2D557A',
+    wood: '#C2452F',
+    stone: '#8E9A98',
+    swatchColors: ['#EEE9DC', '#3C6E9A', '#C2452F'],
+    wallPattern: 'fen',
+  },
+  lv: {
+    id: 'lv',
+    name: '绿瓦朱楹',
+    archetype: '亭榭',
+    wall: '#EEE9DC',
+    roofPrimary: '#5E9E8A',
+    roofSecondary: '#477C6C',
+    wood: '#C2452F',
+    stone: '#8E9A98',
+    swatchColors: ['#EEE9DC', '#5E9E8A', '#C2452F'],
+    wallPattern: 'fen',
+  },
+  xiang: {
+    id: 'xiang',
+    name: '缃壁',
+    archetype: '书院',
+    wall: '#E3C98B',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#A8623C',
+    stone: '#8E9A98',
+    swatchColors: ['#E3C98B', '#33444E', '#A8623C'],
+    wallPattern: 'fen',
+  },
+  huang: {
+    id: 'huang',
+    name: '黄墙',
+    archetype: '寺院',
+    wall: '#D8A440',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#5C4638',
+    stone: '#8E9A98',
+    swatchColors: ['#D8A440', '#33444E', '#5C4638'],
+    wallPattern: 'fen',
+  },
+  hong: {
+    id: 'hong',
+    name: '红墙',
+    archetype: '祠庙',
+    wall: '#C2452F',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#5C4638',
+    stone: '#8E9A98',
+    swatchColors: ['#C2452F', '#33444E', '#C9A24B'],
+    wallPattern: 'fen',
+    goldAccent: true,
+  },
+  mu: {
+    id: 'mu',
+    name: '木楼',
+    archetype: '木构店铺',
+    wall: '#A8623C',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#5C4638',
+    stone: '#8E9A98',
+    swatchColors: ['#A8623C', '#33444E', '#5C4638'],
+    wallPattern: 'mu',
+  },
+  zhuan: {
+    id: 'zhuan',
+    name: '青砖',
+    archetype: '砖墙宅院',
+    wall: '#8E9A98',
+    roofPrimary: '#33444E',
+    roofSecondary: '#26343D',
+    wood: '#5C4638',
+    stone: '#8E9A98',
+    swatchColors: ['#8E9A98', '#33444E', '#5C4638'],
+    wallPattern: 'zhuan',
+  },
+  yan: {
+    id: 'yan',
+    name: '胭脂',
+    archetype: '戏楼',
+    wall: '#B5475C',
+    roofPrimary: '#3C6E9A',
+    roofSecondary: '#2D557A',
+    wood: '#EEE9DC',
+    stone: '#8E9A98',
+    swatchColors: ['#B5475C', '#3C6E9A', '#EEE9DC'],
+    wallPattern: 'fen',
+  },
+  hua: {
+    id: 'hua',
+    name: '花青',
+    archetype: '染坊',
+    wall: '#2F4A62',
+    roofPrimary: '#8E9A98',
+    roofSecondary: '#707D7B',
+    wood: '#EEE9DC',
+    stone: '#8E9A98',
+    swatchColors: ['#2F4A62', '#8E9A98', '#EEE9DC'],
+    wallPattern: 'fen',
+  },
+  mo: {
+    id: 'mo',
+    name: '墨',
+    archetype: '当铺药铺',
+    wall: '#2B3338',
+    roofPrimary: '#8E9A98',
+    roofSecondary: '#707D7B',
+    wood: '#C2452F',
+    stone: '#8E9A98',
+    swatchColors: ['#2B3338', '#8E9A98', '#C2452F'],
+    wallPattern: 'zhuan',
+  },
+};
+
 export const PALETTE_CATALOG: Record<PaletteId, PaletteSpec> = {
-  ink: {
-    id: 'ink',
-    name: '白墙黛瓦',
-    wall: '#F4EFE6',
-    roofPrimary: '#3B4A54',
-    roofSecondary: '#2C3841',
-    wood: '#8C5A3C',
-    stone: '#99A5A4',
-    swatchColors: ['#F4EFE6', '#3B4A54'],
-  },
-  wood: {
-    id: 'wood',
-    name: '暖木朱廊',
-    wall: '#EFE6D7',
-    roofPrimary: '#4C433E',
-    roofSecondary: '#36302C',
-    wood: '#9A4B37',
-    stone: '#9EA29C',
-    swatchColors: ['#EFE6D7', '#9A4B37'],
-  },
-  slate: {
-    id: 'slate',
-    name: '青砖灰瓦',
-    wall: '#DCE0DC',
-    roofPrimary: '#404E55',
-    roofSecondary: '#2E3A40',
-    wood: '#6F5644',
-    stone: '#8A9697',
-    swatchColors: ['#DCE0DC', '#404E55'],
-  },
+  ...CANONICAL_SPECS,
+  ink: { ...CANONICAL_SPECS.fen, id: 'ink' },
+  wood: { ...CANONICAL_SPECS.mu, id: 'wood' },
+  slate: { ...CANONICAL_SPECS.zhuan, id: 'slate' },
 };

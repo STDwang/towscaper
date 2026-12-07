@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { PaletteId } from '../../../game/types';
+import {
+  PALETTE_CATALOG,
+  normalizePaletteId,
+  type PaletteId,
+} from '../../../game/types';
 import { LAYER_HEIGHT, PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
 import {
   ROOF_EAVE_CORNER_LIFT,
@@ -89,12 +93,15 @@ function createMineralPigmentMaterial(
     transparent: kind === 'shore_deep',
     depthWrite: kind !== 'shore_deep',
     vertexShader: /* glsl */ `
+      attribute vec3 aColor;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+      varying vec3 vVertColor;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vVertColor = aColor;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -108,6 +115,7 @@ function createMineralPigmentMaterial(
       uniform float uLayerHeight;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+      varying vec3 vVertColor;
 
       float hash31(vec3 p) {
         p = fract(p * 0.1031);
@@ -116,10 +124,11 @@ function createMineralPigmentMaterial(
       }
 
       void main() {
+        vec3 baseCol = uBaseColor * vVertColor;
         // 岸线留白与深水岸带：直接平涂不吃光照，不破坏国画留白
         if (uMode > 6.5) {
-          float alpha = uBaseColor.r > 0.7 ? 0.92 : 0.42;
-          gl_FragColor = vec4(uBaseColor, alpha);
+          float alpha = baseCol.r > 0.7 ? 0.92 : 0.42;
+          gl_FragColor = vec4(baseCol, alpha);
           return;
         }
 
@@ -131,8 +140,8 @@ function createMineralPigmentMaterial(
         // 1) 两档非写实光照（朝上/朝主光本色，背光面 *0.82 并偏 8% 花青）
         float ndl = max(dot(N, L), N.y * 0.65);
         float lit = smoothstep(0.08, 0.24, ndl);
-        vec3 shaded = mix(uBaseColor * 0.82, uIndigoColor, 0.08);
-        vec3 col = mix(shaded, uBaseColor, lit);
+        vec3 shaded = mix(baseCol * 0.82, uIndigoColor, 0.08);
+        vec3 col = mix(shaded, baseCol, lit);
 
         // 2) 工笔晕染（06 第 3.3 / 3.6 节）
         if (uMode > 0.5 && uMode < 1.5) {
@@ -223,17 +232,32 @@ function createMineralPigmentMaterial(
  * 直接将标量顶点、法线与索引写入可扩容 Float32Array / Uint32Array，
  * 避免大量小对象 GC 与中间数组拷贝，确保 400 体素岛素模重建 < 5 ms。
  */
+const _scratchColor = new THREE.Color();
+
 class GeometryBucket {
   private posBuf: Float32Array;
   private normBuf: Float32Array;
+  private colorBuf: Float32Array;
   private idxBuf: Uint32Array;
   private vertexCount = 0;
   private indexCount = 0;
+  private curR = 1;
+  private curG = 1;
+  private curB = 1;
 
   constructor(initialVerts = 2048, initialIndices = 3072) {
     this.posBuf = new Float32Array(initialVerts * 3);
     this.normBuf = new Float32Array(initialVerts * 3);
+    this.colorBuf = new Float32Array(initialVerts * 3);
     this.idxBuf = new Uint32Array(initialIndices);
+  }
+
+  /** F3：设置当前写入顶点的颜料 RGB（线性空间），实现 12 套色单批次零开销着色 */
+  setHexColor(hex: string): void {
+    _scratchColor.set(hex);
+    this.curR = _scratchColor.r;
+    this.curG = _scratchColor.g;
+    this.curB = _scratchColor.b;
   }
 
   private ensureVerts(extra: number): void {
@@ -248,6 +272,9 @@ class GeometryBucket {
     const nextNorm = new Float32Array(nextCap * 3);
     nextNorm.set(this.normBuf);
     this.normBuf = nextNorm;
+    const nextCol = new Float32Array(nextCap * 3);
+    nextCol.set(this.colorBuf);
+    this.colorBuf = nextCol;
   }
 
   private ensureIndices(extra: number): void {
@@ -282,18 +309,24 @@ class GeometryBucket {
     const base = this.vertexCount;
     const p = this.posBuf;
     const n = this.normBuf;
+    const col = this.colorBuf;
+    const cr = this.curR, cg = this.curG, cb = this.curB;
     let o = base * 3;
     p[o] = ax; p[o + 1] = ay; p[o + 2] = az;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     o += 3;
     p[o] = bx; p[o + 1] = by; p[o + 2] = bz;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     o += 3;
     p[o] = cx; p[o + 1] = cy; p[o + 2] = cz;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     o += 3;
     p[o] = dx; p[o + 1] = dy; p[o + 2] = dz;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     this.vertexCount += 4;
 
     const idx = this.idxBuf;
@@ -338,15 +371,20 @@ class GeometryBucket {
     const base = this.vertexCount;
     const p = this.posBuf;
     const n = this.normBuf;
+    const col = this.colorBuf;
+    const cr = this.curR, cg = this.curG, cb = this.curB;
     let o = base * 3;
     p[o] = a.x; p[o + 1] = a.y; p[o + 2] = a.z;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     o += 3;
     p[o] = b.x; p[o + 1] = b.y; p[o + 2] = b.z;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     o += 3;
     p[o] = c.x; p[o + 1] = c.y; p[o + 2] = c.z;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+    col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     this.vertexCount += 3;
 
     const idx = this.idxBuf;
@@ -382,28 +420,36 @@ class GeometryBucket {
     const base = this.vertexCount;
     const p = this.posBuf;
     const n = this.normBuf;
+    const col = this.colorBuf;
+    const cr = this.curR, cg = this.curG, cb = this.curB;
     const inv = 1 / len;
     let o = base * 3;
     if (ny >= 0) {
       nx *= inv; ny *= inv; nz *= inv;
       p[o] = ax; p[o + 1] = ay; p[o + 2] = az;
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
       o += 3;
       p[o] = bx; p[o + 1] = by; p[o + 2] = bz;
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
       o += 3;
       p[o] = cx; p[o + 1] = cy; p[o + 2] = cz;
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     } else {
       nx = -nx * inv; ny = -ny * inv; nz = -nz * inv;
       p[o] = ax; p[o + 1] = ay; p[o + 2] = az;
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
       o += 3;
       p[o] = cx; p[o + 1] = cy; p[o + 2] = cz;
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
       o += 3;
       p[o] = bx; p[o + 1] = by; p[o + 2] = bz;
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     }
     this.vertexCount += 3;
     const idx = this.idxBuf;
@@ -528,6 +574,10 @@ class GeometryBucket {
     geom.setAttribute(
       'normal',
       new THREE.BufferAttribute(this.normBuf.subarray(0, this.vertexCount * 3), 3),
+    );
+    geom.setAttribute(
+      'aColor',
+      new THREE.BufferAttribute(this.colorBuf.subarray(0, this.vertexCount * 3), 3),
     );
     geom.setIndex(new THREE.BufferAttribute(this.idxBuf.subarray(0, this.indexCount), 1));
     geom.computeBoundingSphere();
@@ -1941,10 +1991,19 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     shore_deep: new GeometryBucket(256, 384),
   };
 
+  const getPaletteSpec = (palette: PaletteId | undefined) =>
+    PALETTE_CATALOG[normalizePaletteId(palette)];
+
   const wallBucketForPalette = (palette: PaletteId | undefined): GeometryBucket => {
-    if (palette === 'wood') return buckets.wall_wood;
-    if (palette === 'slate') return buckets.wall_slate;
-    return buckets.wall_ink;
+    const spec = getPaletteSpec(palette);
+    const b =
+      spec.wallPattern === 'mu'
+        ? buckets.wall_wood
+        : spec.wallPattern === 'zhuan'
+          ? buckets.wall_slate
+          : buckets.wall_ink;
+    b.setHexColor(spec.wall);
+    return b;
   };
 
   // 1. 台基、河埠头与 F2 岸线留白带
@@ -1978,10 +2037,13 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     else roofsByLevel.set(r.level, [r]);
   }
 
-  // 2. 墙段、山墙、马头墙与门窗/美人靠
+  // 2. 墙段、山墙、马头墙与门窗/美人靠（按 12 套色同步设置墙、瓦、木三色）
   for (const wall of skeleton.walls) {
     const mass = massById.get(wall.massId);
+    const spec = getPaletteSpec(mass?.palette);
     const wb = wallBucketForPalette(mass?.palette);
+    buckets.roof.setHexColor(spec.roofPrimary);
+    buckets.wood.setHexColor(spec.wood);
     const levelRoofs =
       wall.kind === 'party'
         ? (roofsByLevel.get(wall.level) ?? [])
@@ -1998,8 +2060,12 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     );
   }
 
-  // 3. 屋面片、P4 露台、T1–T8 檐口、泛水线脚与泥金宝顶
+  // 3. 屋面片、P4 露台、T1–T8 檐口、泛水线脚与泥金宝顶（按所属体块套色设瓦色与木栏色）
   for (const roof of skeleton.roofs) {
+    const mass = massById.get(roof.massId);
+    const spec = getPaletteSpec(mass?.palette);
+    buckets.roof.setHexColor(spec.roofPrimary);
+    buckets.wood.setHexColor(spec.wood);
     buildRoofGeometry(
       roof,
       buckets.roof,
@@ -2014,13 +2080,20 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
   // 4. 挑楼斜撑、吊脚角点柱（含柱间横枋/交叉斜撑）、石拱廊桥与过街楼
   const stilts: Support[] = [];
   for (const sup of skeleton.supports) {
+    const mass = massById.get(sup.massId);
+    buckets.wood.setHexColor(getPaletteSpec(mass?.palette).wood);
     buildSupportGeometry(sup, buckets.wood, buckets.plinth, buckets.water_accent);
     if (sup.kind === 'stilt') stilts.push(sup);
   }
+  buckets.wood.setHexColor('#5C4638');
   buildStiltBracingGeometry(stilts, buckets.wood);
 
   // 5. 亭、阁、池、天井院特征补强
   for (const feature of skeleton.features) {
+    const mass = feature.massId !== null ? massById.get(feature.massId) : undefined;
+    const spec = getPaletteSpec(mass?.palette);
+    buckets.wood.setHexColor(spec.wood);
+    buckets.roof.setHexColor(spec.roofPrimary);
     buildFeatureGeometry(
       feature,
       massById,
@@ -2057,7 +2130,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     }
   }
 
-  // F2 宋代工笔界画矿物颜料色板（docs/06 第 3.3 / 3.7 节原值，零物理光照与投影）
+  // F2/F3 宋代工笔界画矿物颜料色板（wall/roof/wood 由逐顶点 aColor 驱动 12 套三色联动，其余为固定颜料色）
   const materialSpecs: Array<{
     key: keyof typeof buckets;
     categoryId: number;
@@ -2066,11 +2139,11 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     skipGBuffer?: boolean;
   }> = [
     { key: 'plinth', categoryId: 1, color: 0xb8c0bc },
-    { key: 'wall_ink', categoryId: 2, color: 0xeee9dc }, // 铅白 fen
-    { key: 'wall_wood', categoryId: 3, color: 0xa8623c }, // 赭石 mu
-    { key: 'wall_slate', categoryId: 4, color: 0x8e9a98 }, // 青灰 zhuan
-    { key: 'roof', categoryId: 5, color: 0x33444e, doubleSide: true }, // 黛瓦
-    { key: 'wood', categoryId: 6, color: 0x5c4638 }, // 栗木
+    { key: 'wall_ink', categoryId: 2, color: 0xffffff }, // 粉墙模式（逐顶点 12 套墙色）
+    { key: 'wall_wood', categoryId: 3, color: 0xffffff }, // 木楼模式（逐顶点 12 套墙色）
+    { key: 'wall_slate', categoryId: 4, color: 0xffffff }, // 青砖模式（逐顶点 12 套墙色）
+    { key: 'roof', categoryId: 5, color: 0xffffff, doubleSide: true }, // 瓦面（逐顶点 12 套瓦色）
+    { key: 'wood', categoryId: 6, color: 0xffffff }, // 木作（逐顶点 12 套木色）
     { key: 'opening', categoryId: 7, color: 0x2f4a62 }, // 花青暗面
     { key: 'water_accent', categoryId: 8, color: 0x5e9e8a }, // 石绿盆栽
     { key: 'gold', categoryId: 9, color: 0xc9a24b, doubleSide: true }, // 泥金宝顶

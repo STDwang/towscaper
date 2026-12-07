@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PaletteId } from '../../../game/types';
+import { toLegacyPaletteId, type PaletteId } from '../../../game/types';
 import { LAYER_HEIGHT, RIDGE_HEIGHT } from '../../../skeleton/constants';
 import type {
   Feature,
@@ -1564,8 +1564,9 @@ export function buildCineLook(
   const sortedMassIds = Array.from(massBatches.keys()).sort((a, b) => a - b);
   for (const massId of sortedMassIds) {
     const mb = massBatches.get(massId)!;
-    const wallMat = materials.wallByPalette[mb.palette] ?? materials.wall;
-    const woodMat = materials.woodByPalette[mb.palette] ?? materials.oldWood;
+    const legacyPal = toLegacyPaletteId(mb.palette);
+    const wallMat = materials.wallByPalette[legacyPal] ?? materials.wall;
+    const woodMat = materials.woodByPalette[legacyPal] ?? materials.oldWood;
 
     mountBatch(`CinePlasterWalls_m${massId}_${mb.palette}`, mb.wall, wallMat, true, massId);
     mountBatch(`CineTiledRoofs_m${massId}`, mb.roof, materials.roofTile, true, massId);

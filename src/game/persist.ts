@@ -1,10 +1,15 @@
 import { coordKey, inBounds, type VoxelGrid } from './gridLogic';
-import type { IrregularQuadGrid, PaletteId, VoxelData } from './types';
+import { CANONICAL_PALETTE_IDS, type IrregularQuadGrid, type PaletteId, type VoxelData } from './types';
 
 export const ISLAND_SAVE_VERSION = 2 as const;
 export const DEFAULT_STORAGE_KEY = 'pocket_jiangnan_island_v2';
 
-const VALID_PALETTES = new Set<PaletteId>(['ink', 'wood', 'slate']);
+const VALID_PALETTES = new Set<PaletteId>([
+  ...CANONICAL_PALETTE_IDS,
+  'ink',
+  'wood',
+  'slate',
+]);
 
 export interface StorageLike {
   getItem(key: string): string | null;

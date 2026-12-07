@@ -22,15 +22,16 @@ import {
   serializeIsland,
 } from '../game/persist';
 import { findQuadAtPoint } from '../game/quadGrid';
-import type {
-  AtmosphereMode,
-  ChimneySpot,
-  IrregularQuadGrid,
-  PaletteId,
-  QuadCell,
-  ToolMode,
-  VoxelData,
-  WonderId,
+import {
+  DEFAULT_PALETTE_ID,
+  type AtmosphereMode,
+  type ChimneySpot,
+  type IrregularQuadGrid,
+  type PaletteId,
+  type QuadCell,
+  type ToolMode,
+  type VoxelData,
+  type WonderId,
 } from '../game/types';
 import { PLINTH_HEIGHT, levelBottomY, levelTopY } from '../skeleton/constants';
 import { SkeletonSession, type EditOp } from '../skeleton/incremental';
@@ -277,7 +278,7 @@ export class JiangnanEngine {
   private savedBuildCamera: { pos: THREE.Vector3; target: THREE.Vector3; fov: number } | null =
     null;
   private unlockedWonders = new Set<WonderId>();
-  private palette: PaletteId = 'ink';
+  private palette: PaletteId = DEFAULT_PALETTE_ID;
   private toolMode: ToolMode = 'build';
   private atmosphere: AtmosphereMode = 'rain';
   private nightFactor = 0;

@@ -20,7 +20,7 @@ register('data:text/javascript,' + encodeURIComponent(hookSource));
 
 import { setVoxel, type VoxelGrid } from '../../../src/game/gridLogic';
 import { createV2DemoIsland, createV2Grid, V2_DEFAULT_SEED } from '../../../src/game/islands';
-import type { IrregularQuadGrid, PaletteId, QuadCell, QuadEdge, Vec2 } from '../../../src/game/types';
+import { toLegacyPaletteId, type IrregularQuadGrid, type LegacyPaletteId, type PaletteId, type QuadCell, type QuadEdge, type Vec2 } from '../../../src/game/types';
 import { evaluateSkeleton } from '../../../src/skeleton/evaluate';
 import type { CineMaterialLibrary } from '../../../src/render/looks/cine/cineMaterials';
 
@@ -29,12 +29,12 @@ const { CINE_PALETTE_COLORS } = await import('../../../src/render/looks/cine/cin
 
 /** 创建无网络 IO 的材质桩（保留与真实 CineMaterialLibrary 一致的三色板材质对象引用，便于断言材质映射） */
 function createHeadlessCineMaterials(): CineMaterialLibrary {
-  const wallByPalette: Record<PaletteId, THREE.MeshStandardMaterial> = {
+  const wallByPalette: Record<LegacyPaletteId, THREE.MeshStandardMaterial> = {
     ink: new THREE.MeshStandardMaterial({ color: CINE_PALETTE_COLORS.ink.wall, vertexColors: true }),
     wood: new THREE.MeshStandardMaterial({ color: CINE_PALETTE_COLORS.wood.wall, vertexColors: true }),
     slate: new THREE.MeshStandardMaterial({ color: CINE_PALETTE_COLORS.slate.wall, vertexColors: true }),
   };
-  const woodByPalette: Record<PaletteId, THREE.MeshStandardMaterial> = {
+  const woodByPalette: Record<LegacyPaletteId, THREE.MeshStandardMaterial> = {
     ink: new THREE.MeshStandardMaterial({ color: CINE_PALETTE_COLORS.ink.wood }),
     wood: new THREE.MeshStandardMaterial({ color: CINE_PALETTE_COLORS.wood.wood }),
     slate: new THREE.MeshStandardMaterial({ color: CINE_PALETTE_COLORS.slate.wood }),
@@ -149,10 +149,10 @@ const demoLook = buildCineLook(demoSkeleton, V2_DEFAULT_SEED, sharedMats);
 const buildMs = performance.now() - t0;
 const demoCheck = assertGeometryValid(demoLook.group);
 
-const paletteUsage: Record<PaletteId, number> = { ink: 0, wood: 0, slate: 0 };
-const wallMatMatched: Record<PaletteId, number> = { ink: 0, wood: 0, slate: 0 };
-const woodMatMatched: Record<PaletteId, number> = { ink: 0, wood: 0, slate: 0 };
-for (const m of demoSkeleton.masses) paletteUsage[m.palette]++;
+const paletteUsage: Record<LegacyPaletteId, number> = { ink: 0, wood: 0, slate: 0 };
+const wallMatMatched: Record<LegacyPaletteId, number> = { ink: 0, wood: 0, slate: 0 };
+const woodMatMatched: Record<LegacyPaletteId, number> = { ink: 0, wood: 0, slate: 0 };
+for (const m of demoSkeleton.masses) paletteUsage[toLegacyPaletteId(m.palette)]++;
 demoLook.group.traverse((obj) => {
   if (obj instanceof THREE.Mesh) {
     for (const p of ['ink', 'wood', 'slate'] as const) {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PaletteId } from '../../../game/types';
+import type { LegacyPaletteId } from '../../../game/types';
 
 import plasterDiffUrl from '../../../../assets/textures/cine/plaster_grey_04_diff_1k.jpg?url';
 import plasterNorUrl from '../../../../assets/textures/cine/plaster_grey_04_nor_gl_1k.jpg?url';
@@ -17,13 +17,13 @@ export interface CineMaterialLibrary {
   /** 默认粉墙（等价于 wallByPalette.ink，向后兼容） */
   readonly wall: THREE.MeshStandardMaterial;
   /** 三色板粉墙变体（ink / wood / slate，严格压在白昼青灰烟雨锁定色板内） */
-  readonly wallByPalette: Record<PaletteId, THREE.MeshStandardMaterial>;
+  readonly wallByPalette: Record<LegacyPaletteId, THREE.MeshStandardMaterial>;
   /** 小青瓦（暗青灰湿润微光 + 瓦面苔色变化） */
   readonly roofTile: THREE.MeshStandardMaterial;
   /** 默认旧木（等价于 woodByPalette.ink，向后兼容） */
   readonly oldWood: THREE.MeshStandardMaterial;
   /** 三色板旧木变体（ink / wood / slate，吸水变深，低饱和克制） */
-  readonly woodByPalette: Record<PaletteId, THREE.MeshStandardMaterial>;
+  readonly woodByPalette: Record<LegacyPaletteId, THREE.MeshStandardMaterial>;
   /** 石驳岸与石台基（CC0 青灰石块 + 水线深色湿痕与青苔） */
   readonly stone: THREE.MeshStandardMaterial;
   /** 阴天室内暗窗/窗纸（深青灰微反光，绝不发光） */
@@ -52,7 +52,7 @@ interface TextureTriplet {
  * - slate（青砖灰瓦）：微深青灰水磨粉墙 #B5C3C4 + 风化冷灰老杉木 #585A56
  */
 export const CINE_PALETTE_COLORS: Record<
-  PaletteId,
+  LegacyPaletteId,
   { wall: string; wood: string }
 > = {
   ink: { wall: '#C9D3D0', wood: '#6D6056' },
@@ -310,7 +310,7 @@ export function createCineMaterialLibrary(
   const stoneTex = loadPbrTriplet(loader, stoneDiffUrl, stoneNorUrl, stoneRoughUrl, 1.2, 1.2, maxAnisotropy);
 
   // 1. 三色板粉墙（共享 CC0 灰泥贴图与四尺度做旧 Shader）
-  const wallByPalette: Record<PaletteId, THREE.MeshStandardMaterial> = {
+  const wallByPalette: Record<LegacyPaletteId, THREE.MeshStandardMaterial> = {
     ink: createPlasterWallMaterial(CINE_PALETTE_COLORS.ink.wall, plaster, wetnessUniform),
     wood: createPlasterWallMaterial(CINE_PALETTE_COLORS.wood.wall, plaster, wetnessUniform),
     slate: createPlasterWallMaterial(CINE_PALETTE_COLORS.slate.wall, plaster, wetnessUniform),
@@ -389,7 +389,7 @@ export function createCineMaterialLibrary(
   };
 
   // 3. 三色板旧木（共享 CC0 旧木板贴图与湿度 Shader）
-  const woodByPalette: Record<PaletteId, THREE.MeshStandardMaterial> = {
+  const woodByPalette: Record<LegacyPaletteId, THREE.MeshStandardMaterial> = {
     ink: createOldWoodMaterial(CINE_PALETTE_COLORS.ink.wood, wood, wetnessUniform),
     wood: createOldWoodMaterial(CINE_PALETTE_COLORS.wood.wood, wood, wetnessUniform),
     slate: createOldWoodMaterial(CINE_PALETTE_COLORS.slate.wood, wood, wetnessUniform),

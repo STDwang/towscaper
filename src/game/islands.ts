@@ -155,24 +155,24 @@ export function createV2DemoIsland(grid: IrregularQuadGrid): VoxelGrid {
   const houseQuads = new Set<number>();
   const reservedWater = new Set<number>();
 
-  // 1. 核心沿河街屋（C14 + C04）：6 格同色 2 层长屋 + 前排 6 格临水空台基
+  // 1. 核心沿河街屋（C14 + C04）：6 格粉墙黛瓦（fen）2 层长屋 + 前排 6 格临水空台基
   const strip = findRiversideStreetStrip(grid, 6);
   if (strip) {
     for (const qid of strip.houseChain) {
-      setVoxel(grid, voxels, qid, 0, 'ink', 1);
-      setVoxel(grid, voxels, qid, 1, 'ink', 2);
-      setVoxel(grid, voxels, qid, 2, 'ink', 3);
+      setVoxel(grid, voxels, qid, 0, 'fen', 1);
+      setVoxel(grid, voxels, qid, 1, 'fen', 2);
+      setVoxel(grid, voxels, qid, 2, 'fen', 3);
       houseQuads.add(qid);
     }
     for (const qid of strip.streetQuads) {
-      setVoxel(grid, voxels, qid, 0, 'ink', 1);
+      setVoxel(grid, voxels, qid, 0, 'fen', 1);
     }
     for (const qid of strip.waterQuads) {
       reservedWater.add(qid);
     }
   }
 
-  // 2. 异色分户马头墙联排（C05）：在非保留水面的内圈找到 4 格连续路径，两两异色（ink + wood）同高 1 层
+  // 2. 异色分户马头墙联排（C05）：两两异色（缃壁 xiang + 木楼 mu）同高 1 层
   const c05Candidates = [...grid.quads]
     .filter(
       (q) =>
@@ -191,7 +191,7 @@ export function createV2DemoIsland(grid: IrregularQuadGrid): VoxelGrid {
         chain.every((id) => !touchesHouseSet(grid, id, houseQuads) && !reservedWater.has(id))
       ) {
         chain.forEach((qid, idx) => {
-          const pal: PaletteId = idx < 2 ? 'ink' : 'wood';
+          const pal: PaletteId = idx < 2 ? 'xiang' : 'mu';
           setVoxel(grid, voxels, qid, 0, pal, 10 + idx);
           setVoxel(grid, voxels, qid, 1, pal, 20 + idx);
           houseQuads.add(qid);
@@ -203,7 +203,7 @@ export function createV2DemoIsland(grid: IrregularQuadGrid): VoxelGrid {
     if (c05Placed) break;
   }
 
-  // 3. 石拱廊桥（C10）：寻找一格空水面，两侧对边落地建 2 层，中间仅在 y=2 相连跨水
+  // 3. 石拱廊桥（C10）：绿瓦朱楹（lv）亭榭廊桥，两岸落地建 2 层，中间仅在 y=2 跨水
   let bridgePlaced = false;
   const bridgeCandidates = [...grid.quads]
     .filter(
@@ -228,13 +228,13 @@ export function createV2DemoIsland(grid: IrregularQuadGrid): VoxelGrid {
       const bFree = !voxels.has(coordKey(nB, 0)) && !touchesHouseSet(grid, nB, houseQuads);
       if (aFree && bFree) {
         for (const bankId of [nA, nB]) {
-          setVoxel(grid, voxels, bankId, 0, 'slate', 30);
-          setVoxel(grid, voxels, bankId, 1, 'slate', 31);
-          setVoxel(grid, voxels, bankId, 2, 'slate', 32);
+          setVoxel(grid, voxels, bankId, 0, 'lv', 30);
+          setVoxel(grid, voxels, bankId, 1, 'lv', 31);
+          setVoxel(grid, voxels, bankId, 2, 'lv', 32);
           houseQuads.add(bankId);
         }
         // 中间仅放 y=2 廊桥屋，下方保持纯水面
-        setVoxel(grid, voxels, cand.id, 2, 'slate', 33);
+        setVoxel(grid, voxels, cand.id, 2, 'lv', 33);
         houseQuads.add(cand.id);
         reservedWater.add(cand.id);
         bridgePlaced = true;
@@ -244,7 +244,7 @@ export function createV2DemoIsland(grid: IrregularQuadGrid): VoxelGrid {
     if (bridgePlaced) break;
   }
 
-  // 4. 4 层高阁（C12）：独立单格 4 层体块（四周不共边其他房屋，确保单独成栋触发 R16 tower）
+  // 4. 4 层高阁（C12）：青瓦朱楹（qing）楼阁，单格 4 层触发 R16 tower + 泥金宝顶
   const towerCandidates = [...grid.quads]
     .filter(
       (q) =>
@@ -257,21 +257,38 @@ export function createV2DemoIsland(grid: IrregularQuadGrid): VoxelGrid {
 
   if (towerCandidates.length > 0) {
     const tower = towerCandidates[0];
-    setVoxel(grid, voxels, tower.id, 0, 'wood', 40);
-    setVoxel(grid, voxels, tower.id, 1, 'wood', 41);
-    setVoxel(grid, voxels, tower.id, 2, 'wood', 42);
-    setVoxel(grid, voxels, tower.id, 3, 'wood', 43);
-    setVoxel(grid, voxels, tower.id, 4, 'wood', 44);
+    setVoxel(grid, voxels, tower.id, 0, 'qing', 40);
+    setVoxel(grid, voxels, tower.id, 1, 'qing', 41);
+    setVoxel(grid, voxels, tower.id, 2, 'qing', 42);
+    setVoxel(grid, voxels, tower.id, 3, 'qing', 43);
+    setVoxel(grid, voxels, tower.id, 4, 'qing', 44);
     houseQuads.add(tower.id);
 
     // 在高阁旁补 1 格临水空台基广场供赏景与种梅树
     for (let ei = 0; ei < 4; ei++) {
       const nid = tower.edges[ei].neighborId;
       if (nid !== null && !voxels.has(coordKey(nid, 0)) && !reservedWater.has(nid)) {
-        setVoxel(grid, voxels, nid, 0, 'wood', 45);
+        setVoxel(grid, voxels, nid, 0, 'qing', 45);
         break;
       }
     }
+  }
+
+  // 5. 增补一栋粉墙朱栏（zhu）临水酒楼小筑（确保演示岛至少涵盖 5 套色：fen / xiang / mu / lv / qing / zhu）
+  const tavernCandidates = [...grid.quads]
+    .filter(
+      (q) =>
+        q.distFromOrigin < grid.radius * 0.72 &&
+        !reservedWater.has(q.id) &&
+        !voxels.has(coordKey(q.id, 0)) &&
+        !touchesHouseSet(grid, q.id, houseQuads),
+    )
+    .sort((a, b) => a.distFromOrigin - b.distFromOrigin);
+  if (tavernCandidates.length > 0) {
+    const t = tavernCandidates[0];
+    setVoxel(grid, voxels, t.id, 0, 'zhu', 50);
+    setVoxel(grid, voxels, t.id, 1, 'zhu', 51);
+    houseQuads.add(t.id);
   }
 
   return voxels;

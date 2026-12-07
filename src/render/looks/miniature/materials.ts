@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PALETTE_CATALOG, type PaletteId } from '../../../game/types';
+import { PALETTE_CATALOG, type LegacyPaletteId, type PaletteId } from '../../../game/types';
 import type { ProceduralTextures } from './textures';
 
 export interface PaletteMaterialSet {
@@ -14,7 +14,7 @@ export interface PaletteMaterialSet {
 }
 
 export interface JiangnanMaterialLibrary {
-  palettes: Record<PaletteId, PaletteMaterialSet>;
+  palettes: Record<LegacyPaletteId, PaletteMaterialSet>;
   stiltIron: THREE.MeshStandardMaterial;
   inkLine: THREE.LineBasicMaterial;
   stiltRipple: THREE.MeshBasicMaterial;
@@ -172,7 +172,7 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
     };
   };
 
-  const palettes: Record<PaletteId, PaletteMaterialSet> = {
+  const palettes: Record<LegacyPaletteId, PaletteMaterialSet> = {
     ink: buildPalette('ink'),
     wood: buildPalette('wood'),
     slate: buildPalette('slate'),
