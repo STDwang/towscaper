@@ -37,8 +37,10 @@ import { SkeletonSession, type EditOp } from '../skeleton/incremental';
 import type { Skeleton } from '../skeleton/types';
 import {
   buildMiniatureLook,
+  miniatureDetailUniforms,
   type MiniatureLookHandle,
 } from './looks/miniature/buildMiniatureSkeleton';
+import { InkLinePass } from './looks/miniature/inkLinePass';
 import { createMaterialLibrary, type JiangnanMaterialLibrary } from './looks/miniature/materials';
 import {
   buildEgret,
@@ -205,6 +207,7 @@ export class JiangnanEngine {
 
   // GPU-only Post-Processing Pipeline (Build) & Cinema Pipeline (Tour T1.1/T1.2/T1.3)
   private composer: EffectComposer | null = null;
+  private inkLinePass: InkLinePass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private tiltShiftPass: ShaderPass | null = null;
   private cinePost: CinePostPipeline | null = null;
@@ -586,6 +589,10 @@ export class JiangnanEngine {
   private setupPostProcessing(w: number, h: number): void {
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+    // F1：搭建模式专属三级墨线后处理通道（1.5x 法线/类别/深度缓冲，入画模式不经过此管线）
+    this.inkLinePass = new InkLinePass(this.scene, this.camera, this.worldGroup, w, h);
+    this.composer.addPass(this.inkLinePass);
 
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.0, 0.52, 0.8);
     this.composer.addPass(this.bloomPass);
@@ -1771,8 +1778,12 @@ export class JiangnanEngine {
       ]);
       this.cinePost.render();
     } else if (this.composer) {
+      const camDist = this.camera.position.distanceTo(this.controls.target);
+      miniatureDetailUniforms.uCameraDist.value = camDist;
+      this.inkLinePass?.setTarget(this.controls.target);
       this.composer.render();
     } else {
+      miniatureDetailUniforms.uCameraDist.value = this.camera.position.distanceTo(this.controls.target);
       this.renderer.render(this.scene, this.camera);
     }
     this.lastFrameMs = performance.now() - t0;
@@ -1853,7 +1864,8 @@ export class JiangnanEngine {
     } else if (preset === 'back') {
       this.camera.position.set(-13.6, 10.8, -7.6);
     } else if (preset === 'far') {
-      this.camera.position.set(22.0, 17.5, 13.0);
+      // 远景（距离约 36.7）：用于检验 F1 细节线最先淡出、结构线淡出、轮廓线始终保留
+      this.camera.position.set(26.0, 21.0, 15.5);
     } else {
       this.camera.position.set(13.6, 10.8, 7.6);
     }
@@ -2149,6 +2161,7 @@ export class JiangnanEngine {
     this.resizeObserver.disconnect();
     this.unbindEvents();
     this.controls.dispose();
+    this.inkLinePass?.dispose();
     this.composer?.dispose();
     this.cinePost?.dispose();
     this.overcastLighting.dispose();

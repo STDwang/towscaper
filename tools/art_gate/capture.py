@@ -94,14 +94,22 @@ def run_b0_suite(base_url: str, out_dir: Path, shots_dir: Path, viewport: tuple[
         # 隐藏 HUD 确保纯净画面采样
         page.add_style_tag(content="header, nav, button, .pointer-events-none { opacity: 0 !important; }")
 
-        # 1) B1 演示岛三视角 + 随机岛
+        # 1) B1 演示岛三视角 + F1/F2/F3 风格帧 + 随机岛
         page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.loadIsland('demo'); b.setBuildCameraPreset('default'); b.step(0.05); }")
         page.screenshot(path=str(shots_dir / "B1_build_overview.png"))
         captured.append("B1_build_overview.png")
+        page.screenshot(path=str(shots_dir / "F1_default.png"))
+        captured.append("F1_default.png")
 
         page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.setBuildCameraPreset('low'); b.step(0.016); }")
         page.screenshot(path=str(shots_dir / "B1_build_low.png"))
         captured.append("B1_build_low.png")
+        page.screenshot(path=str(shots_dir / "F2_low.png"))
+        captured.append("F2_low.png")
+
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.setBuildCameraPreset('far'); b.step(0.016); }")
+        page.screenshot(path=str(shots_dir / "F3_far.png"))
+        captured.append("F3_far.png")
 
         page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.setBuildCameraPreset('back'); b.step(0.016); }")
         page.screenshot(path=str(shots_dir / "B1_build_back.png"))

@@ -27,6 +27,94 @@ export interface MiniatureLookHandle {
   dispose(): void;
 }
 
+/** F1 细节线共享相机距离 uniform（由 engine.ts 每帧更新，驱动近处瓦垄/石缝在远处最先淡出） */
+export const miniatureDetailUniforms = {
+  uCameraDist: { value: 18.0 },
+  uInkColor: { value: new THREE.Color('#23282B') },
+};
+
+/**
+ * 为屋面（瓦垄）与台基（石板缝）注入 F1 第三级细节线（docs/06 第 3.2 节）：
+ * - 使用屏幕空间导数 fwidth 做平滑抗锯齿（宽 ~0.8px、不透明度 45%）；
+ * - 相机拉远时在 14..23 之间最先淡出，远景只留轮廓线和色块。
+ */
+function applyDetailLinePatch(
+  mat: THREE.MeshStandardMaterial,
+  mode: 'roof' | 'plinth',
+): void {
+  mat.customProgramCacheKey = () => `miniature-detail-line-${mode}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCameraDist = miniatureDetailUniforms.uCameraDist;
+    shader.uniforms.uInkColor = miniatureDetailUniforms.uInkColor;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vDetailWorldPos;
+        varying vec3 vDetailWorldNormal;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vDetailWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vDetailWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+      );
+
+    const patternSnippet =
+      mode === 'roof'
+        ? `
+          // 屋面顺坡瓦垄细节线（垂直于斜坡水平切向，间距 0.11，fwidth 抗锯齿）
+          float upMask = smoothstep(0.25, 0.55, abs(vDetailWorldNormal.y));
+          vec2 slopeHoriz = vDetailWorldNormal.xz;
+          float sLen = length(slopeHoriz);
+          vec2 tileDir = sLen > 0.05 ? vec2(-slopeHoriz.y, slopeHoriz.x) / sLen : vec2(1.0, 0.0);
+          float coordA = dot(vDetailWorldPos.xz, tileDir) / 0.11;
+          float fwA = max(fwidth(coordA), 0.001);
+          float lineA = 1.0 - smoothstep(0.0, fwA * 0.95, abs(fract(coordA - 0.5) - 0.5));
+          // 横向搭接瓦楞（间距 0.24，更轻）
+          float coordB = vDetailWorldPos.y / 0.16;
+          float fwB = max(fwidth(coordB), 0.001);
+          float lineB = (1.0 - smoothstep(0.0, fwB * 0.9, abs(fract(coordB - 0.5) - 0.5))) * 0.45;
+          float detailMask = max(lineA, lineB) * upMask;
+        `
+        : `
+          // 台基顶面石板错缝与侧面条石缝（fwidth 抗锯齿）
+          float isTop = smoothstep(0.6, 0.85, vDetailWorldNormal.y);
+          float rowIdx = floor(vDetailWorldPos.z / 0.36);
+          float px = (vDetailWorldPos.x + mod(rowIdx, 2.0) * 0.18) / 0.36;
+          float pz = vDetailWorldPos.z / 0.36;
+          float lx = 1.0 - smoothstep(0.0, max(fwidth(px), 0.001) * 0.9, abs(fract(px - 0.5) - 0.5));
+          float lz = 1.0 - smoothstep(0.0, max(fwidth(pz), 0.001) * 0.9, abs(fract(pz - 0.5) - 0.5));
+          float topMask = max(lx, lz) * isTop;
+          float sy = vDetailWorldPos.y / 0.15;
+          float sideMask = (1.0 - smoothstep(0.0, max(fwidth(sy), 0.001) * 0.9, abs(fract(sy - 0.5) - 0.5))) * (1.0 - isTop) * 0.7;
+          float detailMask = max(topMask, sideMask);
+        `;
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uCameraDist;
+        uniform vec3 uInkColor;
+        varying vec3 vDetailWorldPos;
+        varying vec3 vDetailWorldNormal;`,
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `{
+          float detailFade = 1.0 - smoothstep(14.0, 23.0, uCameraDist);
+          if (detailFade > 0.005) {
+            ${patternSnippet}
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uInkColor, clamp(detailMask * 0.45 * detailFade, 0.0, 0.45));
+          }
+        }
+        #include <dithering_fragment>`,
+      );
+  };
+}
+
 /**
  * 零临时对象分配的 TypedArray 几何合并桶：
  * 直接将标量顶点、法线与索引写入可扩容 Float32Array / Uint32Array，
@@ -1836,22 +1924,23 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     }
   }
 
-  // 创建素模哑光材质（严格低饱和、无发光、无高光）
+  // 创建素模哑光材质（严格低饱和、无发光、无高光），并标记 F1 类别 ID 与细节线着色器
   const materialSpecs: Array<{
     key: keyof typeof buckets;
+    categoryId: number;
     color: number;
     roughness: number;
     metalness: number;
     doubleSide?: boolean;
   }> = [
-    { key: 'plinth', color: 0xb8bebd, roughness: 0.9, metalness: 0.02 },
-    { key: 'wall_ink', color: 0xebe8e1, roughness: 0.92, metalness: 0.0 },
-    { key: 'wall_wood', color: 0xe6ddd0, roughness: 0.92, metalness: 0.0 },
-    { key: 'wall_slate', color: 0xd6dcd9, roughness: 0.92, metalness: 0.0 },
-    { key: 'roof', color: 0x48535a, roughness: 0.86, metalness: 0.04, doubleSide: true },
-    { key: 'wood', color: 0x7c6352, roughness: 0.88, metalness: 0.02 },
-    { key: 'opening', color: 0x333d42, roughness: 0.95, metalness: 0.0 },
-    { key: 'water_accent', color: 0x6a7d78, roughness: 0.82, metalness: 0.04 },
+    { key: 'plinth', categoryId: 1, color: 0xb8bebd, roughness: 0.9, metalness: 0.02 },
+    { key: 'wall_ink', categoryId: 2, color: 0xebe8e1, roughness: 0.92, metalness: 0.0 },
+    { key: 'wall_wood', categoryId: 3, color: 0xe6ddd0, roughness: 0.92, metalness: 0.0 },
+    { key: 'wall_slate', categoryId: 4, color: 0xd6dcd9, roughness: 0.92, metalness: 0.0 },
+    { key: 'roof', categoryId: 5, color: 0x48535a, roughness: 0.86, metalness: 0.04, doubleSide: true },
+    { key: 'wood', categoryId: 6, color: 0x7c6352, roughness: 0.88, metalness: 0.02 },
+    { key: 'opening', categoryId: 7, color: 0x333d42, roughness: 0.95, metalness: 0.0 },
+    { key: 'water_accent', categoryId: 8, color: 0x6a7d78, roughness: 0.82, metalness: 0.04 },
   ];
 
   const createdGeometries: THREE.BufferGeometry[] = [];
@@ -1866,8 +1955,12 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       metalness: spec.metalness,
       side: spec.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
     });
+    if (spec.key === 'roof' || spec.key === 'plinth') {
+      applyDetailLinePatch(mat, spec.key);
+    }
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = `miniature-${spec.key}`;
+    mesh.userData.inkCategoryId = spec.categoryId;
     mesh.castShadow = spec.key !== 'water_accent';
     mesh.receiveShadow = true;
     group.add(mesh);
