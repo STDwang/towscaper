@@ -141,7 +141,7 @@ export interface Support {
 
 export interface Feature {
   id: number;
-  kind: 'dock' | 'pavilion' | 'tower' | 'pond' | 'courtyard_yard' | 'balcony';
+  kind: 'dock' | 'pavilion' | 'tower' | 'pond' | 'courtyard_yard' | 'balcony' | 'staircase';
   quadId: number;
   massId: number | null;
   pos: Vec3;

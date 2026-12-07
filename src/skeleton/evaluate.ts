@@ -7,6 +7,7 @@ import { evaluateMasses } from './rules/masses';
 import { evaluateOpenings } from './rules/openings';
 import { evaluatePlinths } from './rules/plinths';
 import { evaluateRoofs } from './rules/roofs';
+import { evaluateStairs } from './rules/stairs';
 import { evaluateSupports } from './rules/supports';
 import { evaluateWalls } from './rules/walls';
 import type { Anchor, Feature, Skeleton } from './types';
@@ -89,14 +90,25 @@ export function evaluateSkeleton(
     seed,
   );
 
+  // 9. J4 层间楼梯：L2规则，露台与相邻台基/露台间的外挂楼梯
+  const { stairFeatures } = evaluateStairs(
+    grid,
+    voxels,
+    masses,
+    roofs,
+    wallRecordByKey,
+    nextFeatureId,
+  );
+
   const features: Feature[] = [
     ...dockFeatures,
     ...roofFeatures,
     ...balconyFeatures,
     ...spatialFeatures,
+    ...stairFeatures,
   ];
   const anchors: Anchor[] = [...dockAnchors, ...roofAnchors, ...spatialAnchors, ...extraAnchors];
-  // 9. J3 V1–V8 竖向转角分类
+  // 10. J3 V1–V8 竖向转角分类
   const corners = evaluateCorners(grid, voxels, cellMassMap, vertexRings);
 
   return {
