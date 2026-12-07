@@ -513,7 +513,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           {/* 极淡操作题注 */}
           <p className="hidden rounded-[2px] bg-[#E3D5B8]/55 px-2.5 py-0.5 text-[11px] tracking-[0.12em] text-[#2A2218]/80 sm:block">
-            左键点水筑屋 · 右键拆除 · 拖拽旋转缩放 · Ctrl+Z 撤销
+            左键点水筑屋 · 右键拆除 · 拖拽旋转 · 中键平移 · F/双击水面复位 · Ctrl+Z 撤销
           </p>
         </div>
       ) : (

@@ -71,6 +71,14 @@ import { createFogLayers, type FogLayersSystem } from './env/fogLayers';
 import { createOvercastLightingRig, type OvercastLightingRig } from './env/overcastLighting';
 import { createCinePostPipeline, type CinePostPipeline } from './post/cinePost';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
+import {
+  CAMERA_LIMITS,
+  CameraResetAnimator,
+  clampPanTarget,
+  computeIslandBounds,
+  computeResetCameraPose,
+  type IslandBounds,
+} from './cameraController';
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
 import { getGalleryFixtureById } from '../skeleton/galleryFixtures';
@@ -215,6 +223,17 @@ export class JiangnanEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
+  private cameraResetAnim = new CameraResetAnimator();
+  private islandBounds: IslandBounds = {
+    minX: -4,
+    maxX: 4,
+    minZ: -4,
+    maxZ: 4,
+    maxY: 1.6,
+    centerX: 0,
+    centerZ: 0,
+    radiusXZ: 4,
+  };
 
   // GPU-only Post-Processing Pipeline (Build) & Cinema Pipeline (Tour T1.1/T1.2/T1.3)
   private composer: EffectComposer | null = null;
@@ -385,15 +404,35 @@ export class JiangnanEngine {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0.0, 1.0, 0.0);
-    this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
-    this.controls.minPolarAngle = 0.28;
-    this.controls.maxPolarAngle = Math.PI * 0.44;
-    this.controls.minDistance = 8.0;
-    this.controls.maxDistance = 48;
-    this.controls.enablePan = false;
-    this.controls.rotateSpeed = 0.75;
-    this.controls.zoomSpeed = 0.85;
+    // B7 相机规格（docs/05 第 6.3 节）：
+    // - 左键/单指旋转带阻尼（0.14 在 60fps 下松手 0.4s 内停稳）
+    // - 中键/双指平移（水平面平移，由 islandBounds 外扩 4 单位限位）
+    // - 滚轮/双指捏合向指针位置缩放（距离 6..40）
+    // - 俯仰角限制在 18°..72°（不钻水下、不完全俯视）
+    this.controls.enableDamping = !this.manualClock && !this.isSoftwareGl;
+    this.controls.dampingFactor = CAMERA_LIMITS.dampingFactor;
+    this.controls.minPolarAngle = CAMERA_LIMITS.minPolarRad;
+    this.controls.maxPolarAngle = CAMERA_LIMITS.maxPolarRad;
+    this.controls.minDistance = CAMERA_LIMITS.minDistance;
+    this.controls.maxDistance = CAMERA_LIMITS.maxDistance;
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = false;
+    this.controls.zoomToCursor = true;
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: null,
+    };
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    this.controls.rotateSpeed = 0.78;
+    this.controls.panSpeed = 0.85;
+    this.controls.zoomSpeed = 0.9;
+    this.controls.addEventListener('start', () => {
+      this.cameraResetAnim.cancel();
+    });
     if (this.activeShot === 'S1' && this.s1Slice) {
       this.s1Slice.update(this.elapsedTime, this.camera.position);
       this.s1Slice.applyCamera(this.camera, this.elapsedTime);
@@ -1002,6 +1041,7 @@ export class JiangnanEngine {
     this.proxyDisposables = [];
 
     // 2. 构建新版 v2 素模外观（按材质合并缓冲，携带 B6 逐块落墨/邻居微弹属性）
+    this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
     this.pruneCellAnims();
     this.miniatureLook = buildMiniatureLook(skeleton, this.cellAnims);
     this.worldGroup.add(this.miniatureLook.group);
@@ -1264,6 +1304,16 @@ export class JiangnanEngine {
     }
   }
 
+  /**
+   * B7 相机复位：在 0.5 秒内平滑回到能完整看到整座岛的位置（双击空白水面或按 F 键触发）
+   */
+  public resetCameraView(durationSec: number = CAMERA_LIMITS.resetDurationSec): void {
+    if (this.viewMode !== 'build') return;
+    this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
+    const goal = computeResetCameraPose(this.islandBounds, this.camera.fov, this.camera.aspect);
+    this.cameraResetAnim.start(this.camera.position, this.controls.target, goal, durationSec);
+  }
+
   public setPalette(palette: PaletteId): void {
     this.palette = palette;
     this.audio.playUiTap();
@@ -1472,6 +1522,19 @@ export class JiangnanEngine {
       }
     };
 
+    const onDblClick = (e: MouseEvent) => {
+      if (this.photoMode || this.viewMode !== 'build') return;
+      const rect = dom.getBoundingClientRect();
+      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      // 仅当双击空白水面（未命中任何已有建筑/台基代理体）时触发 0.5 秒复位
+      const hitVoxel = this.raycaster.intersectObjects(this.proxyGroup.children, false);
+      if (hitVoxel.length === 0) {
+        this.resetCameraView();
+      }
+    };
+
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     const onPointerLeave = () => {
       this.isPointerDown = false;
@@ -1484,6 +1547,7 @@ export class JiangnanEngine {
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('dblclick', onDblClick);
     dom.addEventListener('pointerleave', onPointerLeave);
     dom.addEventListener('contextmenu', onContextMenu);
     dom.addEventListener('webglcontextlost', onContextLost);
@@ -1492,6 +1556,7 @@ export class JiangnanEngine {
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('dblclick', onDblClick);
       dom.removeEventListener('pointerleave', onPointerLeave);
       dom.removeEventListener('contextmenu', onContextMenu);
       dom.removeEventListener('webglcontextlost', onContextLost);
@@ -1807,7 +1872,17 @@ export class JiangnanEngine {
       this.s1Slice.update(this.elapsedTime, this.camera.position);
       this.s1Slice.applyCamera(this.camera, this.elapsedTime);
     } else {
-      this.controls.update();
+      if (this.viewMode === 'build') {
+        const resetting = this.cameraResetAnim.step(dt, this.camera.position, this.controls.target);
+        if (resetting) {
+          this.camera.lookAt(this.controls.target);
+        } else {
+          this.controls.update();
+          clampPanTarget(this.controls.target, this.camera.position, this.islandBounds);
+        }
+      } else {
+        this.controls.update();
+      }
     }
 
     const t0 = performance.now();

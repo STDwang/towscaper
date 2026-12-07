@@ -122,6 +122,11 @@ export default function App() {
         } else if (codexOpen) {
           setCodexOpen(false);
         }
+      } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (viewMode === 'build') {
+          e.preventDefault();
+          engineRef.current?.resetCameraView();
+        }
       } else if (e.key === 'm' || e.key === 'M') {
         setMuted((prev) => {
           const next = !prev;
