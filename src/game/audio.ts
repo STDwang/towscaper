@@ -38,15 +38,25 @@ export class JiangnanAudio {
     return this.ctx;
   }
 
+  private lastPlaceTime = -1;
+  private lastNoteIdx = -1;
+
   /**
    * Warm wooden marimba + water-droplet "bo" tone pitched on pentatonic scale by height y.
+   * B6：连续快速点击（< 0.45s）时在五声音阶相邻音随机游走，避免机械重复。
    */
   public playPlace(y: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(y)));
+    let idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(y)));
+    if (now - this.lastPlaceTime < 0.45 && idx === this.lastNoteIdx) {
+      const step = Math.random() < 0.5 ? -1 : 1;
+      idx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, idx + step));
+    }
+    this.lastPlaceTime = now;
+    this.lastNoteIdx = idx;
     const freq = PENTATONIC_HZ[idx];
 
     // 1. Warm wooden marimba body (fundamental sine + soft 2nd harmonic)

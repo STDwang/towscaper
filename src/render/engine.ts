@@ -39,8 +39,17 @@ import type { Skeleton } from '../skeleton/types';
 import {
   buildMiniatureLook,
   miniatureDetailUniforms,
+  type CellAnimEntry,
   type MiniatureLookHandle,
 } from './looks/miniature/buildMiniatureSkeleton';
+import {
+  createDemolishInkSystem,
+  createHoverPreview,
+  createWaterGridOverlay,
+  type DemolishInkSystem,
+  type HoverPreviewSystem,
+  type WaterGridOverlay,
+} from './looks/miniature/buildFeedback';
 import { InkLinePass } from './looks/miniature/inkLinePass';
 import { createSilkWaterSystem, type SilkWaterSystem } from './looks/miniature/silkWater';
 import { createMaterialLibrary, type JiangnanMaterialLibrary } from './looks/miniature/materials';
@@ -285,14 +294,14 @@ export class JiangnanEngine {
   private photoMode = false;
 
   // Built Scene Graph Containers
-  private waterGridLines: THREE.LineSegments | null = null;
+  private waterGridOverlay: WaterGridOverlay | null = null;
   private worldGroup = new THREE.Group();
   private reflectionGroup = new THREE.Group();
   private proxyGroup = new THREE.Group();
   private waterPickPlane: THREE.Mesh | null = null;
-  private hoverFrame: THREE.LineSegments;
-  private hoverMat: THREE.LineBasicMaterial;
-  private hoverPositions: Float32Array;
+  private hoverPreview: HoverPreviewSystem;
+  private demolishInk: DemolishInkSystem;
+  private cellAnims = new Map<string, CellAnimEntry>();
 
   private proxyDisposables: THREE.BufferGeometry[] = [];
   private proxyMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -448,20 +457,11 @@ export class JiangnanEngine {
     this.rebuildSubtleWaterGrid();
     this.rebuildWaterPickPlane();
 
-    // Dynamic Irregular-Quad 3D Prism Hover Outline (12 edges = 24 vertices)
-    this.hoverPositions = new Float32Array(24 * 3);
-    const hoverGeo = new THREE.BufferGeometry();
-    hoverGeo.setAttribute('position', new THREE.BufferAttribute(this.hoverPositions, 3));
-    this.hoverMat = new THREE.LineBasicMaterial({
-      color: _hoverBuildColor.clone(),
-      transparent: true,
-      opacity: 0.68,
-    });
-    this.hoverFrame = new THREE.LineSegments(hoverGeo, this.hoverMat);
-    this.hoverFrame.visible = false;
-    this.hoverFrame.frustumCulled = false;
-    this.hoverFrame.renderOrder = 6;
-    this.scene.add(this.hoverFrame);
+    // B6 泥金/朱砂悬停提示（含底面加宽轮廓带 + 铅白/朱砂半透明体块 + 0.06s 平滑过渡）与删除淡墨痕系统
+    this.hoverPreview = createHoverPreview();
+    this.scene.add(this.hoverPreview.group);
+    this.demolishInk = createDemolishInkSystem();
+    this.scene.add(this.demolishInk.group);
 
     // Planar Reflection Mirror Layer (y = -0.02, scale.y = -1, renders beneath translucent water!)
     this.reflectionGroup.position.y = -0.02;
@@ -473,12 +473,12 @@ export class JiangnanEngine {
     this.proxyGroup.visible = false;
     this.scene.add(this.proxyGroup);
 
-    // 8. Pooled Expanding Water Ripples
-    const rippleGeo = new THREE.RingGeometry(0.18, 0.228, 28);
+    // 8. Pooled Expanding Water Ripples（B6 搭建模式使用墨线水纹，入画模式保持冷白）
+    const rippleGeo = new THREE.RingGeometry(0.18, 0.212, 32);
     rippleGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: '#F8F6F0',
+        color: '#2B4243',
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -488,7 +488,7 @@ export class JiangnanEngine {
       mesh.position.y = 0.024;
       mesh.renderOrder = 4;
       this.scene.add(mesh);
-      this.ripples.push({ mesh, mat, active: false, age: 0, duration: 0.9, maxScale: 3.2 });
+      this.ripples.push({ mesh, mat, active: false, age: 0, duration: 0.6, maxScale: 3.2 });
     }
 
     // 9. Slanted Rain Streaks (江南烟雨)
@@ -619,42 +619,13 @@ export class JiangnanEngine {
    * the curved Townscaper water-town layout without breaking the painterly aesthetic.
    */
   private rebuildSubtleWaterGrid(): void {
-    if (this.waterGridLines) {
-      this.scene.remove(this.waterGridLines);
-      this.waterGridLines.geometry.dispose();
-      (this.waterGridLines.material as THREE.Material).dispose();
-      this.waterGridLines = null;
+    if (this.waterGridOverlay) {
+      this.scene.remove(this.waterGridOverlay.mesh);
+      this.waterGridOverlay.dispose();
+      this.waterGridOverlay = null;
     }
-
-    const verts: number[] = [];
-    const seen = new Set<string>();
-    const y = 0.015;
-
-    for (const q of this.quadGrid.quads) {
-      for (let i = 0; i < 4; i++) {
-        const e = q.edges[i];
-        const key = e.vA < e.vB ? `${e.vA}_${e.vB}` : `${e.vB}_${e.vA}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const pA = q.verts[i];
-        const pB = q.verts[(i + 1) % 4];
-        verts.push(pA.x, y, pA.z, pB.x, y, pB.z);
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    const mat = new THREE.LineBasicMaterial({
-      color: '#F4EFE6',
-      transparent: true,
-      opacity: 0.16,
-      depthWrite: false,
-    });
-    this.waterGridLines = new THREE.LineSegments(geo, mat);
-    this.waterGridLines.renderOrder = 3;
-    // Keep water pure & serene like Townscaper — only show crisp hover highlight on the active cell!
-    this.waterGridLines.visible = false;
-    this.scene.add(this.waterGridLines);
+    this.waterGridOverlay = createWaterGridOverlay(this.quadGrid);
+    this.scene.add(this.waterGridOverlay.mesh);
   }
 
   private resetRainDrop(index: number, randomY: boolean): void {
@@ -933,16 +904,60 @@ export class JiangnanEngine {
     this.placementPulses.push({ mesh, mat, geo, elapsed: 0, duration: 0.25 });
   }
 
-  private spawnRipple(wx: number, wz: number, maxScale = 3.2, duration = 0.85): void {
+  /** B6：清理过期动画条目并登记新落块及 1 环邻居微弹 */
+  private pruneCellAnims(): void {
+    const now = this.elapsedTime;
+    for (const [k, entry] of this.cellAnims) {
+      const ttl = entry.mode === 1 ? 0.36 : 0.20;
+      if (now - entry.birthTime > ttl) {
+        this.cellAnims.delete(k);
+      }
+    }
+  }
+
+  private registerCellAnim(quadId: number, y: number, mode: 1 | 2): void {
+    const quad = this.quadGrid.quads[quadId];
+    if (!quad) return;
+    const key = coordKey(quadId, y);
+    const existing = this.cellAnims.get(key);
+    // 不让邻居微弹覆盖仍在播放中的新块落墨
+    if (mode === 2 && existing && existing.mode === 1 && this.elapsedTime - existing.birthTime < 0.28) {
+      return;
+    }
+    const [y0] = voxelLayerYRange(y);
+    this.cellAnims.set(key, {
+      birthTime: this.elapsedTime,
+      mode,
+      anchor: { x: quad.center.x, y: y0, z: quad.center.z },
+    });
+  }
+
+  private registerNeighborsAnim(quadId: number, y: number): void {
+    const quad = this.quadGrid.quads[quadId];
+    if (!quad) return;
+    for (const edge of quad.edges) {
+      const nbId = edge.neighborId;
+      if (nbId === null || nbId < 0) continue;
+      if (this.grid.has(coordKey(nbId, y))) {
+        this.registerCellAnim(nbId, y, 2);
+      }
+    }
+    if (y > 0 && this.grid.has(coordKey(quadId, y - 1))) {
+      this.registerCellAnim(quadId, y - 1, 2);
+    }
+  }
+
+  private spawnRipple(wx: number, wz: number, maxScale = 2.8, duration = 0.6): void {
     const r = this.ripples[this.rippleCursor];
     this.rippleCursor = (this.rippleCursor + 1) % RIPPLE_POOL_SIZE;
     r.active = true;
     r.age = 0;
     r.duration = duration;
     r.maxScale = maxScale;
+    r.mat.color.set(this.viewMode === 'tour' ? '#F8F6F0' : '#2B4243');
     r.mesh.position.set(wx, 0.024, wz);
     r.mesh.scale.setScalar(0.35);
-    r.mat.opacity = 0.62;
+    r.mat.opacity = 0.65;
     r.mesh.visible = true;
   }
 
@@ -986,8 +1001,9 @@ export class JiangnanEngine {
     for (const g of this.proxyDisposables) g.dispose();
     this.proxyDisposables = [];
 
-    // 2. 构建新版 v2 素模外观（按材质合并缓冲，单次重建 < 5ms）
-    this.miniatureLook = buildMiniatureLook(skeleton);
+    // 2. 构建新版 v2 素模外观（按材质合并缓冲，携带 B6 逐块落墨/邻居微弹属性）
+    this.pruneCellAnims();
+    this.miniatureLook = buildMiniatureLook(skeleton, this.cellAnims);
     this.worldGroup.add(this.miniatureLook.group);
 
     // 3. 为每个体素保留透明点击代理网格供精准射线拾取（支持 y = 0..6）
@@ -1222,12 +1238,24 @@ export class JiangnanEngine {
           palette: pal,
           placedAt: this.elapsedTime,
         });
+        this.registerCellAnim(e.quadId, e.y, 1);
+        this.registerNeighborsAnim(e.quadId, e.y);
+        const qAdd = this.quadGrid.quads[e.quadId];
+        if (qAdd) {
+          this.spawnRipple(qAdd.center.x, qAdd.center.z, e.y === 0 ? 3.2 : 2.3, 0.6);
+        }
       } else {
         const prev = this.grid.get(key);
         if (!prev) continue;
         this.grid.delete(key);
         this.history.recordRemove(prev);
         ops.push({ type: 'remove', quadId: e.quadId, y: e.y });
+        const qRem = this.quadGrid.quads[e.quadId];
+        if (qRem) {
+          this.demolishInk.spawn(qRem, e.y, prev.palette);
+          this.spawnRipple(qRem.center.x, qRem.center.z, 2.4, 0.6);
+        }
+        this.registerNeighborsAnim(e.quadId, e.y);
       }
     }
     if (ops.length > 0) {
@@ -1243,7 +1271,6 @@ export class JiangnanEngine {
 
   public setToolMode(mode: ToolMode): void {
     this.toolMode = mode;
-    this.hoverMat.color.copy(mode === 'build' ? _hoverBuildColor : _hoverDemolishColor);
     this.audio.playUiTap();
   }
 
@@ -1259,7 +1286,8 @@ export class JiangnanEngine {
   public setPhotoMode(enabled: boolean): void {
     this.photoMode = enabled;
     if (enabled) {
-      this.hoverFrame.visible = false;
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false, true);
     }
   }
 
@@ -1347,7 +1375,9 @@ export class JiangnanEngine {
         this.history.recordRemove(prev);
         this.skeletonSession.applyEdit(this.grid, { type: 'remove', quadId, y });
         this.audio.playDemolish();
-        this.spawnRipple(quad.center.x, quad.center.z, 2.7, 0.72);
+        this.demolishInk.spawn(quad, y, prev.palette);
+        this.registerNeighborsAnim(quadId, y);
+        this.spawnRipple(quad.center.x, quad.center.z, 2.6, 0.6);
         this.rebuildWorldFromSkeleton(true);
         this.persistCurrentIsland();
       }
@@ -1371,66 +1401,44 @@ export class JiangnanEngine {
         placedAt: this.elapsedTime,
       });
       this.audio.playPlace(y);
-      this.spawnRipple(quad.center.x, quad.center.z, 3.4, 0.88);
-      this.spawnPlacementPulse(quad, y);
+      this.registerCellAnim(quadId, y, 1);
+      this.registerNeighborsAnim(quadId, y);
+      this.spawnRipple(quad.center.x, quad.center.z, y === 0 ? 3.2 : 2.3, 0.6);
       this.rebuildWorldFromSkeleton(true);
       this.persistCurrentIsland();
     }
   }
 
-  /**
-   * Updates the 12-edge 3D wireframe outline to hug the exact hovered irregular quad prism.
-   */
-  private updateHoverGeometry(quad: QuadCell, yLayer: number): void {
-    const [rawY0, y1] = voxelLayerYRange(yLayer);
-    const y0 = rawY0 + 0.015;
-    const v = quad.verts;
-    let ptr = 0;
-
-    const seg = (x1: number, ay: number, z1: number, x2: number, by: number, z2: number) => {
-      this.hoverPositions[ptr++] = x1;
-      this.hoverPositions[ptr++] = ay;
-      this.hoverPositions[ptr++] = z1;
-      this.hoverPositions[ptr++] = x2;
-      this.hoverPositions[ptr++] = by;
-      this.hoverPositions[ptr++] = z2;
-    };
-
-    for (let i = 0; i < 4; i++) {
-      const a = v[i];
-      const b = v[(i + 1) % 4];
-      seg(a.x, y0, a.z, b.x, y0, b.z); // Bottom ring
-      seg(a.x, y1, a.z, b.x, y1, b.z); // Top ring
-      seg(a.x, y0, a.z, a.x, y1, a.z); // Vertical corner post
-    }
-
-    (this.hoverFrame.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-  }
-
   private updateHover(clientX: number, clientY: number): void {
     if (this.photoMode || this.viewMode === 'tour') {
-      this.hoverFrame.visible = false;
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false);
+      this.renderer.domElement.style.cursor = 'default';
       return;
     }
     const now = performance.now();
-    if (now - this.lastHoverRaycast < 30) return;
+    if (now - this.lastHoverRaycast < 24) return;
     this.lastHoverRaycast = now;
 
     const picked = this.pickCell(clientX, clientY, this.toolMode);
     if (!picked) {
-      this.hoverFrame.visible = false;
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false);
+      this.renderer.domElement.style.cursor = 'not-allowed';
       return;
     }
 
     const quad = this.quadGrid.quads[picked.coord.quadId];
-    if (!quad) {
-      this.hoverFrame.visible = false;
+    if (!quad || (!picked.isDemolish && !this.inV2Bounds(picked.coord.quadId, picked.coord.y))) {
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false);
+      this.renderer.domElement.style.cursor = 'not-allowed';
       return;
     }
 
-    this.updateHoverGeometry(quad, picked.coord.y);
-    this.hoverMat.color.copy(picked.isDemolish ? _hoverDemolishColor : _hoverBuildColor);
-    this.hoverFrame.visible = true;
+    this.renderer.domElement.style.cursor = 'default';
+    this.hoverPreview.setTarget(quad, picked.coord.y, picked.isDemolish, false);
+    this.waterGridOverlay?.setCursor(quad.center.x, quad.center.z, true, false);
   }
 
   private bindEvents(): void {
@@ -1467,7 +1475,9 @@ export class JiangnanEngine {
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     const onPointerLeave = () => {
       this.isPointerDown = false;
-      this.hoverFrame.visible = false;
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false);
+      this.renderer.domElement.style.cursor = 'default';
     };
     const onContextLost = (e: Event) => e.preventDefault();
 
@@ -1664,6 +1674,10 @@ export class JiangnanEngine {
   public stepFrame(dt: number, blendDt = dt): void {
     if (this.disposed) return;
     this.elapsedTime += dt;
+    miniatureDetailUniforms.uTime.value = this.elapsedTime;
+    this.hoverPreview.update(dt);
+    this.waterGridOverlay?.update(dt);
+    this.demolishInk.update(dt);
 
     // 1. Smooth Day Rain <-> Night Lantern atmosphere transition
     this.updateAtmosphereBlend(blendDt);
@@ -1847,7 +1861,10 @@ export class JiangnanEngine {
     this.rebuildSubtleWaterGrid();
     this.rebuildWaterPickPlane();
     this.loadIsland(fix.voxels, false);
-    this.hoverFrame.visible = false;
+    this.hoverPreview.hide();
+    this.waterGridOverlay?.setCursor(0, 0, false, true);
+    this.demolishInk.clear();
+    this.cellAnims.clear();
 
     const box = new THREE.Box3().setFromObject(this.worldGroup);
     const center = new THREE.Vector3(0, 0.8, 0);
@@ -1904,36 +1921,94 @@ export class JiangnanEngine {
   }
 
   /**
-   * 采样桥专用：在演示岛代表性位置显示建造/拆除悬停提示
+   * 选出面向当前相机最靠前的代表性空位或顶层格（供 B4_hover / B3_place 确定性采帧）
    */
-  public setHoverPreview(kind: 'build' | 'remove' | 'none'): void {
-    if (kind === 'none') {
-      this.hoverFrame.visible = false;
-      return;
+  private pickForegroundSampleCell(kind: 'build' | 'remove'): { quadId: number; y: number } | null {
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+
+    if (kind === 'remove') {
+      // 找最靠近相机、且顶上为空的可见屋宇格（y >= 1）
+      let best: { quadId: number; y: number; distSq: number } | null = null;
+      for (const v of this.grid.values()) {
+        if (v.y < 1) continue;
+        if (this.grid.has(coordKey(v.quadId, v.y + 1))) continue;
+        const q = this.quadGrid.quads[v.quadId];
+        if (!q) continue;
+        const d2 = (q.center.x - camX) ** 2 + (q.center.z - camZ) ** 2;
+        if (!best || d2 < best.distSq) {
+          best = { quadId: v.quadId, y: v.y, distSq: d2 };
+        }
+      }
+      return best ? { quadId: best.quadId, y: best.y } : null;
     }
-    const targetEntry = Array.from(this.grid.values()).find((v) => v.y === 1)
-      ?? Array.from(this.grid.values())[0];
-    if (!targetEntry) {
-      this.hoverFrame.visible = false;
-      return;
+
+    // build：优先找最靠近相机、紧邻已有台基的空水面格（y=0），或最靠近相机的空置台基顶面（y=1）
+    let bestPlinthTop: { quadId: number; y: number; distSq: number } | null = null;
+    for (const v of this.grid.values()) {
+      if (v.y !== 0) continue;
+      if (this.grid.has(coordKey(v.quadId, 1))) continue;
+      const q = this.quadGrid.quads[v.quadId];
+      if (!q) continue;
+      const d2 = (q.center.x - camX) ** 2 + (q.center.z - camZ) ** 2;
+      if (!bestPlinthTop || d2 < bestPlinthTop.distSq) {
+        bestPlinthTop = { quadId: v.quadId, y: 1, distSq: d2 };
+      }
     }
-    const quad = this.quadGrid.quads[targetEntry.quadId];
-    if (!quad) return;
-    const yLayer = kind === 'build' ? Math.min(6, targetEntry.y + 1) : targetEntry.y;
-    this.updateHoverGeometry(quad, yLayer);
-    this.hoverMat.color.copy(kind === 'build' ? _hoverBuildColor : _hoverDemolishColor);
-    this.hoverFrame.visible = true;
+    if (bestPlinthTop) {
+      return { quadId: bestPlinthTop.quadId, y: bestPlinthTop.y };
+    }
+
+    // 兜底：紧邻岛屿最靠近相机的空水面格（y=0）
+    let bestWater: { quadId: number; y: number; distSq: number } | null = null;
+    for (const v of this.grid.values()) {
+      if (v.y !== 0) continue;
+      const q = this.quadGrid.quads[v.quadId];
+      if (!q) continue;
+      for (const e of q.edges) {
+        const nb = e.neighborId;
+        if (nb === null || nb < 0 || this.grid.has(coordKey(nb, 0))) continue;
+        const nq = this.quadGrid.quads[nb];
+        if (!nq) continue;
+        const d2 = (nq.center.x - camX) ** 2 + (nq.center.z - camZ) ** 2;
+        if (!bestWater || d2 < bestWater.distSq) {
+          bestWater = { quadId: nb, y: 0, distSq: d2 };
+        }
+      }
+    }
+    return bestWater ? { quadId: bestWater.quadId, y: bestWater.y } : null;
   }
 
   /**
-   * 采样桥专用：在当前岛一处代表性位置落下一块新体素（用于 B3_place 动画采帧）
+   * 采样桥专用：在演示岛代表性前景位置显示建造/拆除悬停提示（含 B6 泥金/朱砂体块与水面淡墨格线）
+   */
+  public setHoverPreview(kind: 'build' | 'remove' | 'none'): void {
+    if (kind === 'none') {
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false, true);
+      this.renderer.domElement.style.cursor = 'default';
+      return;
+    }
+    const target = this.pickForegroundSampleCell(kind);
+    if (!target) {
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false, true);
+      this.renderer.domElement.style.cursor = 'default';
+      return;
+    }
+    const quad = this.quadGrid.quads[target.quadId];
+    if (!quad) return;
+    this.hoverPreview.setTarget(quad, target.y, kind === 'remove', true);
+    this.waterGridOverlay?.setCursor(quad.center.x, quad.center.z, true, true);
+  }
+
+  /**
+   * 采样桥专用：在当前岛最靠近相机的前景空位落下一块新体素（用于 B3_place 动画采帧）
    */
   public triggerDemoPlace(): boolean {
-    const baseEntry = Array.from(this.grid.values()).find((v) => v.y === 1)
-      ?? Array.from(this.grid.values())[0];
-    if (!baseEntry) return false;
-    const yNext = Math.min(6, baseEntry.y + 1);
-    this.applyCaptureEdits([{ op: 'add', quadId: baseEntry.quadId, y: yNext, palette: this.palette }]);
+    const target = this.pickForegroundSampleCell('build');
+    if (!target) return false;
+    this.applyCaptureEdits([{ op: 'add', quadId: target.quadId, y: target.y, palette: this.palette }]);
     return true;
   }
 
@@ -2002,7 +2077,9 @@ export class JiangnanEngine {
         r.active = false;
         r.mesh.visible = false;
       }
-      this.hoverFrame.visible = false;
+      this.hoverPreview.hide();
+      this.waterGridOverlay?.setCursor(0, 0, false);
+      this.renderer.domElement.style.cursor = 'default';
       this.skyLanternRoot.visible = false;
       this.riverLanternRoot.visible = false;
       for (const pl of this.nightLights) pl.intensity = 0;
@@ -2075,7 +2152,9 @@ export class JiangnanEngine {
     this.egretRoot.visible = false;
     this.rainLines.visible = false;
     this.smokeRoot.visible = false;
-    this.waterGridLines.visible = false;
+    if (this.waterGridOverlay) {
+      this.waterGridOverlay.setCursor(0, 0, false, true);
+    }
     if (this.cinePost) {
       this.cinePost.setGtaoIgnoreObjects([
         this.fogLayers.group,
@@ -2218,10 +2297,12 @@ export class JiangnanEngine {
     this.smokeSphereGeo.dispose();
     for (const p of this.smokePuffs) p.mat.dispose();
     for (const rl of this.riverLanterns) (rl.halo.material as THREE.Material).dispose();
-    if (this.waterGridLines) {
-      this.waterGridLines.geometry.dispose();
-      (this.waterGridLines.material as THREE.Material).dispose();
+    if (this.waterGridOverlay) {
+      this.waterGridOverlay.dispose();
+      this.waterGridOverlay = null;
     }
+    this.hoverPreview.dispose();
+    this.demolishInk.dispose();
     this.skyDome.dispose();
     this.waterSystem.dispose();
     this.silkWater.dispose();
@@ -2231,7 +2312,6 @@ export class JiangnanEngine {
     this.rainMat.dispose();
     this.skyLanternMat.dispose();
     this.skyLanternTrailMat.dispose();
-    this.hoverMat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

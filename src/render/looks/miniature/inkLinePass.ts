@@ -1,22 +1,54 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { miniatureDetailUniforms } from './buildMiniatureSkeleton';
 
 /**
  * F1 界画三级墨线离屏 G-Buffer 着色器（docs/06 第 3.2 节）：
  * - RGB：视图空间法线编码 (n * 0.5 + 0.5)
  * - A  ：归一化物体类别 ID (uCategoryId / 16.0)，背景清屏为 0
  * - DepthTexture：硬件深度用于外轮廓与前后遮挡边界检测
+ * - B6 同步：与矿物颜料着色器共用 uTime 与 aAnchor/aBirth 弹性落墨缩放，保证墨线与填色严丝合缝
  */
 function createGBufferMaterial(categoryId: number, doubleSide: boolean): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uCategoryId: { value: categoryId / 16.0 },
+      uTime: miniatureDetailUniforms.uTime,
     },
     vertexShader: /* glsl */ `
+      attribute vec3 aAnchor;
+      attribute vec2 aBirth;
+      uniform float uTime;
       varying vec3 vViewNormal;
+
+      float evalPlaceScale(float t) {
+        if (t <= 0.0) return 0.85;
+        if (t >= 0.28) return 1.0;
+        if (t < 0.16) {
+          float u = t / 0.16;
+          float e = 1.0 - pow(1.0 - u, 2.2);
+          return mix(0.85, 1.04, e);
+        }
+        float u = (t - 0.16) / 0.12;
+        float e = u * u * (3.0 - 2.0 * u);
+        return mix(1.04, 1.0, e);
+      }
+
       void main() {
+        vec3 pos = position;
+        if (aBirth.y > 0.5 && aBirth.y < 1.5) {
+          float dt = max(0.0, uTime - aBirth.x);
+          float sH = evalPlaceScale(dt);
+          float sV = evalPlaceScale(dt - 0.03);
+          vec3 rel = pos - aAnchor;
+          pos = aAnchor + vec3(rel.x * sH, rel.y * sV, rel.z * sH);
+        } else if (aBirth.y > 1.5) {
+          float dt = clamp(uTime - aBirth.x, 0.0, 0.15);
+          float s = 1.0 - 0.04 * sin((dt / 0.15) * 3.14159265);
+          pos = aAnchor + (pos - aAnchor) * s;
+        }
         vViewNormal = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `

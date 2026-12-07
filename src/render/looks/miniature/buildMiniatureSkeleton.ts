@@ -31,10 +31,21 @@ export interface MiniatureLookHandle {
   dispose(): void;
 }
 
-/** F1/F2 共享相机距离与墨色 uniform（由 engine.ts 每帧更新） */
+/** B6 合并网格逐块动画条目（docs/06 第 3.8 节、docs/05 第 6.1 节） */
+export interface CellAnimEntry {
+  /** 动画起始时刻（engine.elapsedTime，单位秒） */
+  birthTime: number;
+  /** 1 = 新块落墨（0.10s 轮廓先显 + 0.18s 颜色染满 + 0.85→1.04→1.0 弹性缩放）；2 = 邻居微弹（0.15s 0.96→1.0） */
+  mode: 1 | 2;
+  /** 该格底面中心（缩放锚点） */
+  anchor: Vec3;
+}
+
+/** F1/F2/B6 共享相机距离、墨色与时间 uniform（由 engine.ts 每帧更新） */
 export const miniatureDetailUniforms = {
   uCameraDist: { value: 18.0 },
   uInkColor: { value: new THREE.Color('#23282B') },
+  uTime: { value: 0.0 },
 };
 
 type MineralKind =
@@ -85,6 +96,7 @@ function createMineralPigmentMaterial(
       uIndigoColor: { value: new THREE.Color('#2F4A62') },
       uInkColor: miniatureDetailUniforms.uInkColor,
       uCameraDist: miniatureDetailUniforms.uCameraDist,
+      uTime: miniatureDetailUniforms.uTime,
       uMode: { value: modeCode },
       uPlinthHeight: { value: PLINTH_HEIGHT },
       uLayerHeight: { value: LAYER_HEIGHT },
@@ -94,11 +106,52 @@ function createMineralPigmentMaterial(
     depthWrite: kind !== 'shore_deep',
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
+      attribute vec3 aAnchor;
+      attribute vec2 aBirth;
+      uniform float uTime;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vVertColor;
+      varying float vInkProgress;
+      varying float vAnimMode;
+      varying vec3 vLocalOffset;
+
+      float evalPlaceScale(float t) {
+        if (t <= 0.0) return 0.85;
+        if (t >= 0.28) return 1.0;
+        if (t < 0.16) {
+          float u = t / 0.16;
+          float e = 1.0 - pow(1.0 - u, 2.2);
+          return mix(0.85, 1.04, e);
+        }
+        float u = (t - 0.16) / 0.12;
+        float e = u * u * (3.0 - 2.0 * u);
+        return mix(1.04, 1.0, e);
+      }
+
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec3 pos = position;
+        vAnimMode = aBirth.y;
+        vInkProgress = 1.0;
+        vLocalOffset = position - aAnchor;
+
+        if (aBirth.y > 0.5 && aBirth.y < 1.5) {
+          // B6 新块落墨：0.28s 弹性缩放（0.85 → 1.04 → 1.0），竖直滞后 0.03s
+          float dt = max(0.0, uTime - aBirth.x);
+          float sH = evalPlaceScale(dt);
+          float sV = evalPlaceScale(dt - 0.03);
+          vec3 rel = pos - aAnchor;
+          pos = aAnchor + vec3(rel.x * sH, rel.y * sV, rel.z * sH);
+          // 前 0.10s 线条先显（面内极淡绢白），随后 0.18s 由外向内染满本色
+          vInkProgress = clamp((dt - 0.08) / 0.18, 0.0, 1.0);
+        } else if (aBirth.y > 1.5) {
+          // B6 邻居变形：0.15s 轻微挤压回弹（1.0 → 0.96 → 1.0）
+          float dt = clamp(uTime - aBirth.x, 0.0, 0.15);
+          float s = 1.0 - 0.04 * sin((dt / 0.15) * 3.14159265);
+          pos = aAnchor + (pos - aAnchor) * s;
+        }
+
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
         vVertColor = aColor;
@@ -116,6 +169,9 @@ function createMineralPigmentMaterial(
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vVertColor;
+      varying float vInkProgress;
+      varying float vAnimMode;
+      varying vec3 vLocalOffset;
 
       float hash31(vec3 p) {
         p = fract(p * 0.1031);
@@ -221,6 +277,14 @@ function createMineralPigmentMaterial(
           col = mix(col, uInkColor, clamp(detailMask * 0.42 * detailFade, 0.0, 0.42));
         }
 
+        // B6 落墨染满：前 0.10s 面内呈淡绢纸底凸显墨线，随后 0.18s 由外缘向中心晕染上色
+        if (vAnimMode > 0.5 && vAnimMode < 1.5 && vInkProgress < 0.999) {
+          float edgeDist = clamp(length(vLocalOffset.xz) * 1.15 + abs(vLocalOffset.y - 0.5) * 0.45, 0.0, 1.0);
+          float washMask = smoothstep(0.0, 0.35, vInkProgress * 1.25 - (1.0 - edgeDist) * 0.45);
+          vec3 paperTint = vec3(0.87, 0.82, 0.72);
+          col = mix(paperTint, col, washMask);
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -238,17 +302,26 @@ class GeometryBucket {
   private posBuf: Float32Array;
   private normBuf: Float32Array;
   private colorBuf: Float32Array;
+  private anchorBuf: Float32Array;
+  private birthBuf: Float32Array;
   private idxBuf: Uint32Array;
   private vertexCount = 0;
   private indexCount = 0;
   private curR = 1;
   private curG = 1;
   private curB = 1;
+  private curAx = 0;
+  private curAy = 0;
+  private curAz = 0;
+  private curBirthTime = 0;
+  private curAnimMode = 0;
 
   constructor(initialVerts = 2048, initialIndices = 3072) {
     this.posBuf = new Float32Array(initialVerts * 3);
     this.normBuf = new Float32Array(initialVerts * 3);
     this.colorBuf = new Float32Array(initialVerts * 3);
+    this.anchorBuf = new Float32Array(initialVerts * 3);
+    this.birthBuf = new Float32Array(initialVerts * 2);
     this.idxBuf = new Uint32Array(initialIndices);
   }
 
@@ -258,6 +331,38 @@ class GeometryBucket {
     this.curR = _scratchColor.r;
     this.curG = _scratchColor.g;
     this.curB = _scratchColor.b;
+  }
+
+  /** B6：设置当前写入顶点的逐块动画锚点与出生时间（0 = 无动画，1 = 新块落墨，2 = 邻居微弹） */
+  setCellAnim(entry: CellAnimEntry | undefined): void {
+    if (!entry) {
+      this.curAx = 0;
+      this.curAy = 0;
+      this.curAz = 0;
+      this.curBirthTime = 0;
+      this.curAnimMode = 0;
+      return;
+    }
+    this.curAx = entry.anchor.x;
+    this.curAy = entry.anchor.y;
+    this.curAz = entry.anchor.z;
+    this.curBirthTime = entry.birthTime;
+    this.curAnimMode = entry.mode;
+  }
+
+  private writeAnimForRange(startVert: number, count: number): void {
+    if (this.curAnimMode === 0) return;
+    const anc = this.anchorBuf;
+    const bir = this.birthBuf;
+    const ax = this.curAx, ay = this.curAy, az = this.curAz;
+    const bt = this.curBirthTime, am = this.curAnimMode;
+    for (let i = 0; i < count; i++) {
+      const v = startVert + i;
+      const o3 = v * 3;
+      anc[o3] = ax; anc[o3 + 1] = ay; anc[o3 + 2] = az;
+      const o2 = v * 2;
+      bir[o2] = bt; bir[o2 + 1] = am;
+    }
   }
 
   private ensureVerts(extra: number): void {
@@ -275,6 +380,12 @@ class GeometryBucket {
     const nextCol = new Float32Array(nextCap * 3);
     nextCol.set(this.colorBuf);
     this.colorBuf = nextCol;
+    const nextAnc = new Float32Array(nextCap * 3);
+    nextAnc.set(this.anchorBuf);
+    this.anchorBuf = nextAnc;
+    const nextBir = new Float32Array(nextCap * 2);
+    nextBir.set(this.birthBuf);
+    this.birthBuf = nextBir;
   }
 
   private ensureIndices(extra: number): void {
@@ -327,6 +438,7 @@ class GeometryBucket {
     p[o] = dx; p[o + 1] = dy; p[o + 2] = dz;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
     col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
+    this.writeAnimForRange(base, 4);
     this.vertexCount += 4;
 
     const idx = this.idxBuf;
@@ -385,6 +497,7 @@ class GeometryBucket {
     p[o] = c.x; p[o + 1] = c.y; p[o + 2] = c.z;
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
     col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
+    this.writeAnimForRange(base, 3);
     this.vertexCount += 3;
 
     const idx = this.idxBuf;
@@ -451,6 +564,7 @@ class GeometryBucket {
       n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
       col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     }
+    this.writeAnimForRange(base, 3);
     this.vertexCount += 3;
     const idx = this.idxBuf;
     const io = this.indexCount;
@@ -578,6 +692,14 @@ class GeometryBucket {
     geom.setAttribute(
       'aColor',
       new THREE.BufferAttribute(this.colorBuf.subarray(0, this.vertexCount * 3), 3),
+    );
+    geom.setAttribute(
+      'aAnchor',
+      new THREE.BufferAttribute(this.anchorBuf.subarray(0, this.vertexCount * 3), 3),
+    );
+    geom.setAttribute(
+      'aBirth',
+      new THREE.BufferAttribute(this.birthBuf.subarray(0, this.vertexCount * 2), 2),
     );
     geom.setIndex(new THREE.BufferAttribute(this.idxBuf.subarray(0, this.indexCount), 1));
     geom.computeBoundingSphere();
@@ -1968,7 +2090,10 @@ function buildFeatureGeometry(
  * 浅灰白哑光墙体（按色板做低饱和微色偏）、深青灰哑光屋面、浅石灰台基与简洁旧木构件。
  * 采用按材质合并缓冲几何，单次重建控制在数毫秒内，调用 dispose() 释放全部自建资源。
  */
-export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
+export function buildMiniatureLook(
+  skeleton: Skeleton,
+  cellAnims?: ReadonlyMap<string, CellAnimEntry>,
+): MiniatureLookHandle {
   const group = new THREE.Group();
   group.name = `miniature-skeleton-rev-${skeleton.revision}`;
 
@@ -1989,6 +2114,62 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     gold: new GeometryBucket(64, 96),
     shore_white: new GeometryBucket(256, 384),
     shore_deep: new GeometryBucket(256, 384),
+  };
+
+  const allBuckets = Object.values(buckets);
+  const setAllAnim = (entry: CellAnimEntry | undefined) => {
+    for (let i = 0; i < allBuckets.length; i++) {
+      allBuckets[i].setCellAnim(entry);
+    }
+  };
+
+  const hasAnims = !!cellAnims && cellAnims.size > 0;
+  // 按楼层分组活跃动画列表，供 wall 中点快速 O(k) 匹配（k <= 6）
+  const animsByLevel = new Map<number, CellAnimEntry[]>();
+  if (hasAnims && cellAnims) {
+    for (const [key, entry] of cellAnims) {
+      const sep = key.indexOf(',');
+      const lv = sep >= 0 ? Number(key.slice(sep + 1)) : 0;
+      const arr = animsByLevel.get(lv);
+      if (arr) arr.push(entry);
+      else animsByLevel.set(lv, [entry]);
+    }
+  }
+
+  const findWallAnim = (wall: WallSegment): CellAnimEntry | undefined => {
+    if (!hasAnims) return undefined;
+    const list = animsByLevel.get(wall.level);
+    if (!list) return undefined;
+    const mx = (wall.a.x + wall.b.x) * 0.5;
+    const mz = (wall.a.z + wall.b.z) * 0.5;
+    let best: CellAnimEntry | undefined;
+    let bestDistSq = 0.78 * 0.78;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      const dx = mx - e.anchor.x;
+      const dz = mz - e.anchor.z;
+      const d2 = dx * dx + dz * dz;
+      // 优先命中新块（mode=1）
+      if (d2 < bestDistSq || (best && best.mode === 2 && e.mode === 1 && d2 < 0.85 * 0.85)) {
+        bestDistSq = d2;
+        best = e;
+      }
+    }
+    return best;
+  };
+
+  const findRoofAnim = (roof: RoofPatch): CellAnimEntry | undefined => {
+    if (!hasAnims || !cellAnims) return undefined;
+    let best: CellAnimEntry | undefined;
+    for (let i = 0; i < roof.cellIds.length; i++) {
+      const e = cellAnims.get(`${roof.cellIds[i]},${roof.level}`);
+      if (!e) continue;
+      if (!best || e.mode === 1) {
+        best = e;
+        if (e.mode === 1) break;
+      }
+    }
+    return best;
   };
 
   const getPaletteSpec = (palette: PaletteId | undefined) =>
@@ -2014,6 +2195,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     }
   }
   for (const plinth of skeleton.plinths) {
+    setAllAnim(hasAnims ? cellAnims!.get(`${plinth.quadId},0`) : undefined);
     buildPlinthGeometry(
       plinth,
       occupiedPlinthQuads.has(plinth.quadId),
@@ -2023,6 +2205,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       buckets.shore_deep,
     );
   }
+  setAllAnim(undefined);
 
   // 按 (massId, level) 索引屋面片供山墙/马头墙统一采样 roofHeightAt
   const roofsByMassLevel = new Map<string, RoofPatch[]>();
@@ -2039,6 +2222,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
 
   // 2. 墙段、山墙、马头墙与门窗/美人靠（按 12 套色同步设置墙、瓦、木三色）
   for (const wall of skeleton.walls) {
+    setAllAnim(findWallAnim(wall));
     const mass = massById.get(wall.massId);
     const spec = getPaletteSpec(mass?.palette);
     const wb = wallBucketForPalette(mass?.palette);
@@ -2059,9 +2243,11 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       levelRoofs,
     );
   }
+  setAllAnim(undefined);
 
   // 3. 屋面片、P4 露台、T1–T8 檐口、泛水线脚与泥金宝顶（按所属体块套色设瓦色与木栏色）
   for (const roof of skeleton.roofs) {
+    setAllAnim(findRoofAnim(roof));
     const mass = massById.get(roof.massId);
     const spec = getPaletteSpec(mass?.palette);
     buckets.roof.setHexColor(spec.roofPrimary);
@@ -2076,15 +2262,18 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       wallBucketForPalette,
     );
   }
+  setAllAnim(undefined);
 
   // 4. 挑楼斜撑、吊脚角点柱（含柱间横枋/交叉斜撑）、石拱廊桥与过街楼
   const stilts: Support[] = [];
   for (const sup of skeleton.supports) {
+    setAllAnim(hasAnims ? cellAnims!.get(`${sup.quadId},${sup.level}`) : undefined);
     const mass = massById.get(sup.massId);
     buckets.wood.setHexColor(getPaletteSpec(mass?.palette).wood);
     buildSupportGeometry(sup, buckets.wood, buckets.plinth, buckets.water_accent);
     if (sup.kind === 'stilt') stilts.push(sup);
   }
+  setAllAnim(undefined);
   buckets.wood.setHexColor('#5C4638');
   buildStiltBracingGeometry(stilts, buckets.wood);
 
