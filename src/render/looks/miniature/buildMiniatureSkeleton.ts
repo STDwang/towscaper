@@ -5,6 +5,7 @@ import {
   type PaletteId,
 } from '../../../game/types';
 import { LAYER_HEIGHT, PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
+import { evaluateLifeProps, type LifeProp } from '../../../skeleton/props';
 import {
   ROOF_EAVE_CORNER_LIFT,
   ROOF_EAVE_OVERHANG,
@@ -1360,6 +1361,25 @@ function buildWallGeometry(
       0.028,
       outDist * 0.5,
     );
+    // B8 补全江南美人靠内侧坐凳板（宽 0.11、高 0.13）与靠背中腰横档
+    woodBucket.addOrientedBox(
+      { x: midX + outward.x * 0.075, y: baseY + 0.13, z: midZ + outward.z * 0.075 },
+      right,
+      UP,
+      outward,
+      balW * 0.46,
+      0.018,
+      0.055,
+    );
+    woodBucket.addOrientedBox(
+      { x: midX + outward.x * (outDist * 0.96), y: baseY + 0.19, z: midZ + outward.z * (outDist * 0.96) },
+      right,
+      UP,
+      outward,
+      balW * 0.48,
+      0.014,
+      0.014,
+    );
     // 外沿扶手横梁
     woodBucket.addOrientedBox(
       { x: midX + outward.x * outDist, y: baseY + 0.27, z: midZ + outward.z * outDist },
@@ -2093,6 +2113,7 @@ function buildFeatureGeometry(
 export function buildMiniatureLook(
   skeleton: Skeleton,
   cellAnims?: ReadonlyMap<string, CellAnimEntry>,
+  seed = 20260417,
 ): MiniatureLookHandle {
   const group = new THREE.Group();
   group.name = `miniature-skeleton-rev-${skeleton.revision}`;
@@ -2115,6 +2136,7 @@ export function buildMiniatureLook(
     shore_white: new GeometryBucket(256, 384),
     shore_deep: new GeometryBucket(256, 384),
   };
+  buckets.water_accent.setHexColor('#5E9E8A');
 
   const allBuckets = Object.values(buckets);
   const setAllAnim = (entry: CellAnimEntry | undefined) => {
@@ -2319,6 +2341,18 @@ export function buildMiniatureLook(
     }
   }
 
+  // 7. B8 生活细节（docs/05 第 4.6 节，宋代青绿界画颜料着色，全部进入现有合并桶、0 新增 Draw Calls）
+  const lifeProps = evaluateLifeProps(skeleton, seed);
+  buildLifePropsGeometry(
+    lifeProps,
+    buckets.plinth,
+    buckets.wood,
+    buckets.roof,
+    buckets.wall_ink,
+    buckets.opening,
+    buckets.water_accent,
+  );
+
   // F2/F3 宋代工笔界画矿物颜料色板（wall/roof/wood 由逐顶点 aColor 驱动 12 套三色联动，其余为固定颜料色）
   const materialSpecs: Array<{
     key: keyof typeof buckets;
@@ -2334,7 +2368,7 @@ export function buildMiniatureLook(
     { key: 'roof', categoryId: 5, color: 0xffffff, doubleSide: true }, // 瓦面（逐顶点 12 套瓦色）
     { key: 'wood', categoryId: 6, color: 0xffffff }, // 木作（逐顶点 12 套木色）
     { key: 'opening', categoryId: 7, color: 0x2f4a62 }, // 花青暗面
-    { key: 'water_accent', categoryId: 8, color: 0x5e9e8a }, // 石绿盆栽
+    { key: 'water_accent', categoryId: 8, color: 0xffffff }, // 石绿盆栽与青绿小树（逐顶点三层次石绿）
     { key: 'gold', categoryId: 9, color: 0xc9a24b, doubleSide: true }, // 泥金宝顶
     { key: 'shore_white', categoryId: 0, color: 0xebe4d2, skipGBuffer: true }, // 岸线留白
     { key: 'shore_deep', categoryId: 0, color: 0x53847d, skipGBuffer: true }, // 岸外略深水色
@@ -2376,4 +2410,420 @@ export function buildMiniatureLook(
   };
 
   return { group, dispose };
+}
+
+/**
+ * B8 生活细节几何构造器（全部写入既有合并桶，0 新增 Draw Calls，宋代青绿界画设色）：
+ * 石栏杆、盆栽、青绿小树、石灯、乌篷小船、青釉水缸、晾衣杆、江南木条凳、屋脊栖息白鹭。
+ */
+function buildLifePropsGeometry(
+  props: LifeProp[],
+  plinthBucket: GeometryBucket,
+  woodBucket: GeometryBucket,
+  roofBucket: GeometryBucket,
+  wallBucket: GeometryBucket,
+  openingBucket: GeometryBucket,
+  foliageBucket: GeometryBucket,
+): void {
+  const foliageTones = ['#5B967D', '#4A826A', '#71A68B'];
+
+  for (const prop of props) {
+    const s = prop.scale;
+    const p = prop.pos;
+    const fwd = prop.dir;
+    const right: Vec3 = { x: -fwd.z, y: 0, z: fwd.x };
+
+    if (prop.kind === 'stone_railing' && prop.a && prop.b) {
+      const ax = prop.a.x;
+      const ay = prop.a.y;
+      const az = prop.a.z;
+      const bx = prop.b.x;
+      const by = prop.b.y;
+      const bz = prop.b.z;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      const dirX = dx / len;
+      const dirZ = dz / len;
+      const segRight: Vec3 = { x: dirX, y: 0, z: dirZ };
+      const segOut: Vec3 = { x: -dirZ, y: 0, z: dirX };
+
+      plinthBucket.setHexColor('#F5F7F5');
+      // 两端望柱（高 0.23）+ 柱头小莲瓣
+      for (const t of [0.06, 0.94]) {
+        const px = ax + dx * t;
+        const pz = az + dz * t;
+        plinthBucket.addOrientedBox(
+          { x: px, y: ay + 0.115, z: pz },
+          segRight,
+          UP,
+          segOut,
+          0.026,
+          0.115,
+          0.026,
+        );
+        plinthBucket.addOrientedBox(
+          { x: px, y: ay + 0.245, z: pz },
+          segRight,
+          UP,
+          segOut,
+          0.032,
+          0.018,
+          0.032,
+        );
+      }
+      // 中间寻杖横梁与底部地栿
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      plinthBucket.addOrientedBox(
+        { x: mx, y: ay + 0.195, z: mz },
+        segRight,
+        UP,
+        segOut,
+        len * 0.46,
+        0.02,
+        0.02,
+      );
+      plinthBucket.addOrientedBox(
+        { x: mx, y: ay + 0.04, z: mz },
+        segRight,
+        UP,
+        segOut,
+        len * 0.46,
+        0.022,
+        0.022,
+      );
+      // 栏板短立柱
+      const midCount = Math.max(1, Math.floor(len / 0.36));
+      for (let k = 1; k <= midCount; k++) {
+        const frac = k / (midCount + 1);
+        plinthBucket.addOrientedBox(
+          { x: ax + dx * frac, y: ay + 0.115, z: az + dz * frac },
+          segRight,
+          UP,
+          segOut,
+          0.015,
+          0.075,
+          0.015,
+        );
+      }
+    } else if (prop.kind === 'potted_plant') {
+      // 赭石陶盆（严落台基面）+ 两层石绿团簇枝叶
+      woodBucket.setHexColor(prop.variant === 0 ? '#8C5338' : '#734B36');
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.07 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.085 * s,
+        0.07 * s,
+        0.085 * s,
+      );
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.145 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.098 * s,
+        0.014 * s,
+        0.098 * s,
+      );
+      foliageBucket.setHexColor(foliageTones[prop.variant % foliageTones.length]);
+      foliageBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.24 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.115 * s,
+        0.095 * s,
+        0.115 * s,
+      );
+      foliageBucket.setHexColor(foliageTones[(prop.variant + 1) % foliageTones.length]);
+      foliageBucket.addOrientedBox(
+        { x: p.x + fwd.x * 0.025 * s, y: p.y + 0.34 * s, z: p.z + fwd.z * 0.025 * s },
+        right,
+        UP,
+        fwd,
+        0.075 * s,
+        0.065 * s,
+        0.075 * s,
+      );
+    } else if (prop.kind === 'courtyard_tree') {
+      // 宋画青绿庭院小树：石圈树池 + 赭褐微曲主干 + 三层错落石绿团簇树冠
+      plinthBucket.setHexColor('#AEB6B2');
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.03 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.14 * s,
+        0.03 * s,
+        0.14 * s,
+      );
+      woodBucket.setHexColor('#5D3E2D');
+      woodBucket.addBeam(
+        { x: p.x, y: p.y + 0.04 * s, z: p.z },
+        { x: p.x + fwd.x * 0.04 * s, y: p.y + 0.42 * s, z: p.z + fwd.z * 0.04 * s },
+        0.042 * s,
+      );
+      woodBucket.addBeam(
+        { x: p.x + fwd.x * 0.03 * s, y: p.y + 0.32 * s, z: p.z + fwd.z * 0.03 * s },
+        { x: p.x - right.x * 0.14 * s, y: p.y + 0.50 * s, z: p.z - right.z * 0.14 * s },
+        0.026 * s,
+      );
+      // 底层浓石绿冠
+      foliageBucket.setHexColor(foliageTones[1]);
+      foliageBucket.addOrientedBox(
+        { x: p.x - right.x * 0.08 * s, y: p.y + 0.52 * s, z: p.z - right.z * 0.08 * s },
+        right,
+        UP,
+        fwd,
+        0.22 * s,
+        0.11 * s,
+        0.19 * s,
+      );
+      // 中层主石绿冠
+      foliageBucket.setHexColor(foliageTones[0]);
+      foliageBucket.addOrientedBox(
+        { x: p.x + fwd.x * 0.05 * s, y: p.y + 0.64 * s, z: p.z + fwd.z * 0.05 * s },
+        right,
+        UP,
+        fwd,
+        0.24 * s,
+        0.13 * s,
+        0.22 * s,
+      );
+      // 顶层亮石绿冠
+      foliageBucket.setHexColor(foliageTones[2]);
+      foliageBucket.addOrientedBox(
+        { x: p.x + right.x * 0.06 * s, y: p.y + 0.78 * s, z: p.z + right.z * 0.06 * s },
+        right,
+        UP,
+        fwd,
+        0.15 * s,
+        0.09 * s,
+        0.15 * s,
+      );
+    } else if (prop.kind === 'stone_lantern') {
+      // 江南河埠头石灯：方座 + 细柱 + 暖纸灯室 + 四角小石帽
+      plinthBucket.setHexColor('#F0F2EE');
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.035 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.085 * s,
+        0.035 * s,
+        0.085 * s,
+      );
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.19 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.035 * s,
+        0.12 * s,
+        0.035 * s,
+      );
+      wallBucket.setHexColor('#F4E5C0');
+      wallBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.36 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.058 * s,
+        0.055 * s,
+        0.058 * s,
+      );
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.44 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.105 * s,
+        0.025 * s,
+        0.105 * s,
+      );
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.48 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.045 * s,
+        0.02 * s,
+        0.045 * s,
+      );
+    } else if (prop.kind === 'boat') {
+      // 江南乌篷小船（船底 y = -0.02..0.06 吃水贴水面，绝不悬空）
+      woodBucket.setHexColor('#63432E');
+      // 船身主段与微翘船头船尾
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.035 * s, z: p.z },
+        fwd,
+        UP,
+        right,
+        0.42 * s,
+        0.055 * s,
+        0.145 * s,
+      );
+      woodBucket.addOrientedBox(
+        { x: p.x + fwd.x * 0.46 * s, y: p.y + 0.065 * s, z: p.z + fwd.z * 0.46 * s },
+        fwd,
+        UP,
+        right,
+        0.11 * s,
+        0.045 * s,
+        0.085 * s,
+      );
+      woodBucket.addOrientedBox(
+        { x: p.x - fwd.x * 0.46 * s, y: p.y + 0.065 * s, z: p.z - fwd.z * 0.46 * s },
+        fwd,
+        UP,
+        right,
+        0.11 * s,
+        0.045 * s,
+        0.085 * s,
+      );
+      // 乌篷拱顶（两层错叠模拟竹篷弧度）
+      roofBucket.setHexColor('#30414A');
+      roofBucket.addOrientedBox(
+        { x: p.x - fwd.x * 0.03 * s, y: p.y + 0.16 * s, z: p.z - fwd.z * 0.03 * s },
+        fwd,
+        UP,
+        right,
+        0.22 * s,
+        0.085 * s,
+        0.135 * s,
+      );
+      roofBucket.addOrientedBox(
+        { x: p.x - fwd.x * 0.03 * s, y: p.y + 0.245 * s, z: p.z - fwd.z * 0.03 * s },
+        fwd,
+        UP,
+        right,
+        0.21 * s,
+        0.025 * s,
+        0.095 * s,
+      );
+    } else if (prop.kind === 'water_jar') {
+      // 临街墙根青釉大水缸
+      openingBucket.setHexColor('#FFFFFF');
+      openingBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.11 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.11 * s,
+        0.11 * s,
+        0.11 * s,
+      );
+      plinthBucket.setHexColor('#EEF2EE');
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.225 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.122 * s,
+        0.018 * s,
+        0.122 * s,
+      );
+    } else if (prop.kind === 'drying_rack') {
+      // 临街墙根竹竿晾衣架 + 素布
+      woodBucket.setHexColor('#7D6044');
+      for (const side of [-0.22, 0.22]) {
+        woodBucket.addOrientedBox(
+          { x: p.x + right.x * side * s, y: p.y + 0.26 * s, z: p.z + right.z * side * s },
+          right,
+          UP,
+          fwd,
+          0.016 * s,
+          0.26 * s,
+          0.016 * s,
+        );
+      }
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.50 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.28 * s,
+        0.014 * s,
+        0.014 * s,
+      );
+      wallBucket.setHexColor(prop.variant === 0 ? '#EFE8D8' : '#C3D3D8');
+      wallBucket.addOrientedBox(
+        { x: p.x - right.x * 0.04 * s, y: p.y + 0.36 * s, z: p.z - right.z * 0.04 * s },
+        right,
+        UP,
+        fwd,
+        0.12 * s,
+        0.13 * s,
+        0.012 * s,
+      );
+    } else if (prop.kind === 'bench') {
+      // 江南木条凳（坐板 + 两侧四腿，严落台基面）
+      woodBucket.setHexColor('#6C4B35');
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.145 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.22 * s,
+        0.02 * s,
+        0.075 * s,
+      );
+      for (const side of [-0.16, 0.16]) {
+        woodBucket.addOrientedBox(
+          { x: p.x + right.x * side * s, y: p.y + 0.068 * s, z: p.z + right.z * side * s },
+          right,
+          UP,
+          fwd,
+          0.022 * s,
+          0.068 * s,
+          0.062 * s,
+        );
+      }
+    } else if (prop.kind === 'ridge_egret') {
+      // 屋脊栖息白鹭（两三笔铅白身躯 + 细墨嘴与细腿，严落屋脊）
+      openingBucket.setHexColor('#23282B');
+      openingBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.045 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.014 * s,
+        0.045 * s,
+        0.014 * s,
+      );
+      wallBucket.setHexColor('#F7F3EA');
+      wallBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.115 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.048 * s,
+        0.042 * s,
+        0.088 * s,
+      );
+      wallBucket.addOrientedBox(
+        { x: p.x + fwd.x * 0.068 * s, y: p.y + 0.185 * s, z: p.z + fwd.z * 0.068 * s },
+        right,
+        UP,
+        fwd,
+        0.026 * s,
+        0.042 * s,
+        0.032 * s,
+      );
+      // 细墨尖嘴
+      openingBucket.addOrientedBox(
+        { x: p.x + fwd.x * 0.115 * s, y: p.y + 0.205 * s, z: p.z + fwd.z * 0.115 * s },
+        right,
+        UP,
+        fwd,
+        0.008 * s,
+        0.008 * s,
+        0.034 * s,
+      );
+    }
+  }
 }

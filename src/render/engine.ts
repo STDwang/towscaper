@@ -1040,10 +1040,10 @@ export class JiangnanEngine {
     for (const g of this.proxyDisposables) g.dispose();
     this.proxyDisposables = [];
 
-    // 2. 构建新版 v2 素模外观（按材质合并缓冲，携带 B6 逐块落墨/邻居微弹属性）
+    // 2. 构建新版 v2 素模外观（按材质合并缓冲，携带 B6 逐块落墨/邻居微弹与 B8 确定性生活细节）
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
     this.pruneCellAnims();
-    this.miniatureLook = buildMiniatureLook(skeleton, this.cellAnims);
+    this.miniatureLook = buildMiniatureLook(skeleton, this.cellAnims, this.islandSeed);
     this.worldGroup.add(this.miniatureLook.group);
 
     // 3. 为每个体素保留透明点击代理网格供精准射线拾取（支持 y = 0..6）
