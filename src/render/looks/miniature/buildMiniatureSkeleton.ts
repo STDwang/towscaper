@@ -650,8 +650,11 @@ function buildWallGeometry(
       const z1 = wall.a.z + dz * t1;
       const h0 = ownRoofs.length > 0 ? sampleRoofsMaxHeight(ownRoofs, x0, z0) : ROOF_FLAT_HEIGHT;
       const h1 = ownRoofs.length > 0 ? sampleRoofsMaxHeight(ownRoofs, x1, z1) : ROOF_FLAT_HEIGHT;
-      const y0 = topY + h0 + lift;
-      const y1 = topY + h1 + lift;
+      // J1 T4：马头墙两端做一级跌落（首尾两段略低 0.055），呈典型江南阶梯剪影
+      const stepDrop0 = s === 0 ? 0.055 : 0;
+      const stepDrop1 = s === samples - 2 ? 0.055 : 0;
+      const y0 = topY + h0 + lift - stepDrop0;
+      const y1 = topY + h1 + lift - stepDrop1;
 
       const b0o: Vec3 = { x: x0 + outward.x * halfT, y: topY, z: z0 + outward.z * halfT };
       const b1o: Vec3 = { x: x1 + outward.x * halfT, y: topY, z: z1 + outward.z * halfT };
@@ -978,13 +981,127 @@ function quantKey2D(x: number, z: number): string {
  * - 沿 eave 边外挑出檐 0.22，外凸檐角抬高 +0.05 起翘，外沿与山墙侧封边厚 0.05；
  * - 彻底删除旧版 eaveCorners 独立小方块占位几何。
  */
-function buildRoofGeometry(roof: RoofPatch, roofBucket: GeometryBucket): void {
+function buildRoofGeometry(
+  roof: RoofPatch,
+  roofBucket: GeometryBucket,
+  stoneBucket: GeometryBucket,
+  woodBucket: GeometryBucket,
+  waterAccentBucket: GeometryBucket,
+  wallBucketForPalette: (palette: PaletteId | undefined) => GeometryBucket,
+): void {
   const cellQuads = roof.cellQuads;
   const edges = roof.edges;
   if (!cellQuads || cellQuads.length === 0) return;
 
   // 屋面基面比墙顶抬高 0.012，彻底盖压墙体顶面棱线，消除檐角共面露白与 z-fighting
   const baseY = (roof.baseY ?? levelTopY(roof.level)) + 0.012;
+
+  // J1 P4 露台：平顶石板铺地 + T7 高 0.22 木栏杆（立柱在角点上）+ T8 墙根踢脚线 + 小盆栽
+  if (roof.pClass === 'P4') {
+    let cx = 0;
+    let cz = 0;
+    let count = 0;
+    for (let qIdx = 0; qIdx < cellQuads.length; qIdx++) {
+      const [c0, c1, c2, c3] = cellQuads[qIdx].corners;
+      stoneBucket.addUpwardTriRaw(c0.x, baseY, c0.z, c1.x, baseY, c1.z, c2.x, baseY, c2.z);
+      stoneBucket.addUpwardTriRaw(c0.x, baseY, c0.z, c2.x, baseY, c2.z, c3.x, baseY, c3.z);
+      cx += c0.x + c1.x + c2.x + c3.x;
+      cz += c0.z + c1.z + c2.z + c3.z;
+      count += 4;
+    }
+
+    if (edges) {
+      const railH = 0.22;
+      const placedPost = new Set<string>();
+      for (const e of edges) {
+        const dx = e.b.x - e.a.x;
+        const dz = e.b.z - e.a.z;
+        const len = Math.hypot(dx, dz);
+        if (len < 1e-4) continue;
+        const right: Vec3 = { x: dx / len, y: 0, z: dz / len };
+        const outward = e.outward;
+        const midX = (e.a.x + e.b.x) * 0.5;
+        const midZ = (e.a.z + e.b.z) * 0.5;
+
+        if (e.tClass === 'T7') {
+          // 露台敞开边：边缘石压顶厚 0.05 + 高 0.22 木栏杆与角点立柱
+          stoneBucket.addOrientedBox(
+            { x: midX - outward.x * 0.025, y: baseY - 0.015, z: midZ - outward.z * 0.025 },
+            right,
+            UP,
+            outward,
+            len * 0.5 + 0.01,
+            0.025,
+            0.04,
+          );
+          const inset = 0.035;
+          const ax = e.a.x - outward.x * inset;
+          const az = e.a.z - outward.z * inset;
+          const bx = e.b.x - outward.x * inset;
+          const bz = e.b.z - outward.z * inset;
+          // 顶部扶手与中横栏
+          woodBucket.addBeam({ x: ax, y: baseY + railH, z: az }, { x: bx, y: baseY + railH, z: bz }, 0.028);
+          woodBucket.addBeam({ x: ax, y: baseY + railH * 0.5, z: az }, { x: bx, y: baseY + railH * 0.5, z: bz }, 0.018);
+          // 角点立柱（去重）+ 边中立柱
+          for (const pt of [
+            { x: ax, z: az, key: quantKey2D(e.a.x, e.a.z) },
+            { x: bx, z: bz, key: quantKey2D(e.b.x, e.b.z) },
+          ]) {
+            if (!placedPost.has(pt.key)) {
+              placedPost.add(pt.key);
+              woodBucket.addBeam(
+                { x: pt.x, y: baseY, z: pt.z },
+                { x: pt.x, y: baseY + railH + 0.02, z: pt.z },
+                0.032,
+              );
+            }
+          }
+          woodBucket.addBeam(
+            { x: (ax + bx) * 0.5, y: baseY, z: (az + bz) * 0.5 },
+            { x: (ax + bx) * 0.5, y: baseY + railH, z: (az + bz) * 0.5 },
+            0.02,
+          );
+        } else if (e.tClass === 'T8') {
+          // 露台靠墙边：墙根踢脚线（高 0.05、厚 0.026）
+          stoneBucket.addOrientedBox(
+            { x: midX - outward.x * 0.013, y: baseY + 0.025, z: midZ - outward.z * 0.013 },
+            right,
+            UP,
+            outward,
+            len * 0.5,
+            0.025,
+            0.014,
+          );
+        }
+      }
+    }
+
+    // 露台小盆栽点缀（石盆 + 简洁绿冠，不增加绘制批次）
+    if (count > 0) {
+      cx /= count;
+      cz /= count;
+      stoneBucket.addOrientedBox(
+        { x: cx, y: baseY + 0.045, z: cz },
+        { x: 1, y: 0, z: 0 },
+        UP,
+        { x: 0, y: 0, z: 1 },
+        0.075,
+        0.045,
+        0.075,
+      );
+      waterAccentBucket.addOrientedBox(
+        { x: cx, y: baseY + 0.145, z: cz },
+        { x: 1, y: 0, z: 0 },
+        UP,
+        { x: 0, y: 0, z: 1 },
+        0.095,
+        0.075,
+        0.095,
+      );
+    }
+    return;
+  }
+
   const N = 6;
 
   // 1. 每格 6×6 双线性细分高度场主屋面（复用标量缓冲区，零临时 Vec3 分配）
@@ -1080,6 +1197,7 @@ function buildRoofGeometry(roof: RoofPatch, roofBucket: GeometryBucket): void {
     x: number,
     z: number,
     fallbackNormal: { x: number; z: number },
+    overhangDist: number,
   ): { ox: number; oz: number; lift: number } => {
     const join = cornerJoins.get(quantKey2D(x, z));
     if (join && join.nIn && join.nOut) {
@@ -1092,7 +1210,7 @@ function buildRoofGeometry(roof: RoofPatch, roofBucket: GeometryBucket): void {
         const ux = bx / bLen;
         const uz = bz / bLen;
         const dot = Math.max(0.6, ux * n1.x + uz * n1.z);
-        const miterDist = Math.min(ROOF_EAVE_OVERHANG / dot, ROOF_EAVE_OVERHANG * 1.55);
+        const miterDist = Math.min(overhangDist / dot, overhangDist * 1.55);
         // 在 XZ 平面（CCW-from-+Y 外环，外法线在右侧），外凸角满足 n1.x * n2.z - n1.z * n2.x < 0
         const turnCross = n1.x * n2.z - n1.z * n2.x;
         const lift = turnCross < -0.25 ? ROOF_EAVE_CORNER_LIFT : 0;
@@ -1100,18 +1218,19 @@ function buildRoofGeometry(roof: RoofPatch, roofBucket: GeometryBucket): void {
       }
     }
     return {
-      ox: fallbackNormal.x * ROOF_EAVE_OVERHANG,
-      oz: fallbackNormal.z * ROOF_EAVE_OVERHANG,
+      ox: fallbackNormal.x * overhangDist,
+      oz: fallbackNormal.z * overhangDist,
       lift: 0,
     };
   };
 
-  // 3. 沿 eave 边生成 0.22 出檐屋坡、凸角 +0.05 起翘、0.05 檐口厚边与檐底封口
-  const eaveDrop = ROOF_EAVE_OVERHANG * ROOF_SLOPE * 0.62;
+  // 3. 沿 eave 边生成出檐屋坡（T1=0.22 / T2=0.14 短檐防遮挡下层屋顶）、凸角 +0.05 起翘、0.05 檐口厚边与檐底封口
   for (let i = 0; i < eaveEdges.length; i++) {
     const e = eaveEdges[i];
-    const overA = computeCornerOverhang(e.a.x, e.a.z, e.outward);
-    const overB = computeCornerOverhang(e.b.x, e.b.z, e.outward);
+    const edgeOverhang = e.tClass === 'T2' ? 0.14 : ROOF_EAVE_OVERHANG;
+    const eaveDrop = edgeOverhang * ROOF_SLOPE * 0.62;
+    const overA = computeCornerOverhang(e.a.x, e.a.z, e.outward, edgeOverhang);
+    const overB = computeCornerOverhang(e.b.x, e.b.z, e.outward, edgeOverhang);
 
     const inPts: Vec3[] = new Array(N + 1);
     const outPts: Vec3[] = new Array(N + 1);
@@ -1148,28 +1267,73 @@ function buildRoofGeometry(roof: RoofPatch, roofBucket: GeometryBucket): void {
     }
   }
 
-  // 4. 沿 gable 山墙边加 0.05 瓦层厚边（不外挑，与山墙顶边严密压盖）
+  // 4. 沿 gable 山墙边（T6 悬山出挑 0.10 + 搏风板 / 硬山 0.05 瓦层厚边）与 T3/T5 泛水线脚
   if (edges) {
+    const gableOverhang = roof.isOverhangingGable ? 0.1 : 0;
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
-      if (e.kind !== 'gable') continue;
-      for (let s = 0; s < N; s++) {
-        const t0 = s / N;
-        const t1 = (s + 1) / N;
-        const x0 = e.a.x + (e.b.x - e.a.x) * t0;
-        const z0 = e.a.z + (e.b.z - e.a.z) * t0;
-        const y0 = baseY + roofHeightAt(roof, x0, z0);
+      if (e.kind === 'gable') {
+        const ox = e.tClass === 'T6' ? e.outward.x * gableOverhang : 0;
+        const oz = e.tClass === 'T6' ? e.outward.z * gableOverhang : 0;
+        for (let s = 0; s < N; s++) {
+          const t0 = s / N;
+          const t1 = (s + 1) / N;
+          const x0 = e.a.x + (e.b.x - e.a.x) * t0;
+          const z0 = e.a.z + (e.b.z - e.a.z) * t0;
+          const y0 = baseY + roofHeightAt(roof, x0, z0);
 
-        const x1 = e.a.x + (e.b.x - e.a.x) * t1;
-        const z1 = e.a.z + (e.b.z - e.a.z) * t1;
-        const y1 = baseY + roofHeightAt(roof, x1, z1);
+          const x1 = e.a.x + (e.b.x - e.a.x) * t1;
+          const z1 = e.a.z + (e.b.z - e.a.z) * t1;
+          const y1 = baseY + roofHeightAt(roof, x1, z1);
 
-        roofBucket.addQuad(
-          { x: x0, y: y0 - ROOF_THICKNESS, z: z0 },
-          { x: x1, y: y1 - ROOF_THICKNESS, z: z1 },
-          { x: x1, y: y1, z: z1 },
-          { x: x0, y: y0, z: z0 },
-        );
+          if (gableOverhang > 0 && e.tClass === 'T6') {
+            const p0In: Vec3 = { x: x0, y: y0, z: z0 };
+            const p1In: Vec3 = { x: x1, y: y1, z: z1 };
+            const p0Out: Vec3 = { x: x0 + ox, y: y0, z: z0 + oz };
+            const p1Out: Vec3 = { x: x1 + ox, y: y1, z: z1 + oz };
+            const p0Low: Vec3 = { x: x0 + ox, y: y0 - ROOF_THICKNESS, z: z0 + oz };
+            const p1Low: Vec3 = { x: x1 + ox, y: y1 - ROOF_THICKNESS, z: z1 + oz };
+            addUpwardTri(roofBucket, p0In, p0Out, p1Out);
+            addUpwardTri(roofBucket, p0In, p1Out, p1In);
+            roofBucket.addQuad(p0Low, p1Low, p1Out, p0Out);
+            addDownwardTri(roofBucket, { x: x0, y: y0 - ROOF_THICKNESS, z: z0 }, p1Low, p0Low);
+            addDownwardTri(
+              roofBucket,
+              { x: x0, y: y0 - ROOF_THICKNESS, z: z0 },
+              { x: x1, y: y1 - ROOF_THICKNESS, z: z1 },
+              p1Low,
+            );
+          } else {
+            roofBucket.addQuad(
+              { x: x0, y: y0 - ROOF_THICKNESS, z: z0 },
+              { x: x1, y: y1 - ROOF_THICKNESS, z: z1 },
+              { x: x1, y: y1, z: z1 },
+              { x: x0, y: y0, z: z0 },
+            );
+          }
+        }
+      } else if (e.tClass === 'T3' || e.tClass === 'T5') {
+        // J1 T3 / T5：屋面贴高墙收口处泛水线脚（高 0.03、厚 0.024，沿墙贴着屋面坡线走）
+        const flashBucket = e.tClass === 'T5' ? wallBucketForPalette(e.abutPalette) : wallBucketForPalette('ink');
+        const flashH = 0.032;
+        const flashT = 0.024;
+        for (let s = 0; s < N; s++) {
+          const t0 = s / N;
+          const t1 = (s + 1) / N;
+          const x0 = e.a.x + (e.b.x - e.a.x) * t0 - e.outward.x * (flashT * 0.5);
+          const z0 = e.a.z + (e.b.z - e.a.z) * t0 - e.outward.z * (flashT * 0.5);
+          const y0 = baseY + roofHeightAt(roof, x0, z0);
+
+          const x1 = e.a.x + (e.b.x - e.a.x) * t1 - e.outward.x * (flashT * 0.5);
+          const z1 = e.a.z + (e.b.z - e.a.z) * t1 - e.outward.z * (flashT * 0.5);
+          const y1 = baseY + roofHeightAt(roof, x1, z1);
+
+          flashBucket.addBeam(
+            { x: x0, y: y0 + flashH * 0.5, z: z0 },
+            { x: x1, y: y1 + flashH * 0.5, z: z1 },
+            flashH,
+          );
+        }
       }
     }
   }
@@ -1516,9 +1680,16 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     );
   }
 
-  // 3. 屋面片与起翘檐角
+  // 3. 屋面片、P4 露台、T1–T8 檐口与泛水线脚
   for (const roof of skeleton.roofs) {
-    buildRoofGeometry(roof, buckets.roof);
+    buildRoofGeometry(
+      roof,
+      buckets.roof,
+      buckets.plinth,
+      buckets.wood,
+      buckets.water_accent,
+      wallBucketForPalette,
+    );
   }
 
   // 4. 挑楼斜撑、吊脚角点柱（含柱间横枋/交叉斜撑）、石拱廊桥与过街楼

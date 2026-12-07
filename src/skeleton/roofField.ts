@@ -44,6 +44,11 @@ export function distPointToSegment2D(
  * - 若没有任何檐边，返回平顶高度 ROOF_FLAT_HEIGHT (0.25)
  */
 export function roofHeightAt(patch: RoofPatch, x: number, z: number): number {
+  // J1：P4 露台为平顶铺地，高度恒为 0
+  if (patch.pClass === 'P4') {
+    return 0;
+  }
+
   const edges = patch.edges;
   if (!edges || edges.length === 0) {
     return ROOF_FLAT_HEIGHT;

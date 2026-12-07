@@ -64,11 +64,21 @@ export interface WallSegment {
 
 export type RoofEdgeKind = 'eave' | 'gable' | 'abut';
 
+/** docs/06 第 4.2 节：P 组屋面类型（P1 亭 / P2 阁顶 / P3 廊屋顶 / P4 露台 / P5 披檐 / P6 合院顶 / P7 歇山小顶 / P8 双坡顶） */
+export type RoofPClass = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6' | 'P7' | 'P8';
+
+/** docs/06 第 4.3 节：T 组屋面边缘分类 */
+export type RoofTClass = 'T1' | 'T2' | 'T3' | 'T4' | 'T5' | 'T6' | 'T7' | 'T8';
+
 export interface RoofEdge {
   a: Vec3;
   b: Vec3;
   outward: Vec3;
   kind: RoofEdgeKind;
+  /** J1：屋面边缘 T1–T8 分类 */
+  tClass?: RoofTClass;
+  /** J1：T5 贴邻异体块高墙时对方墙面色板 */
+  abutPalette?: PaletteId;
 }
 
 export interface RoofCellQuad {
@@ -88,6 +98,10 @@ export interface RoofPatch {
   cellIds: number[]; // 组成该屋面片的 quadId 列表
   edges?: RoofEdge[]; // B1 高度场屋面边界分类（eave / gable / abut）
   cellQuads?: RoofCellQuad[]; // B1 6x6 细分屋面用的每格四角坐标
+  /** J1：P 组屋面类型 P1–P8 */
+  pClass?: RoofPClass;
+  /** J1：P8 双坡顶两端自由时为悬山（山面出挑 0.10），贴分户墙为硬山 */
+  isOverhangingGable?: boolean;
 }
 
 export interface Support {

@@ -8,7 +8,17 @@ import {
   RIDGE_HEIGHT,
   levelTopY,
 } from '../constants';
-import type { Anchor, Feature, Mass, RoofCellQuad, RoofEdge, RoofPatch, Vec3 } from '../types';
+import type {
+  Anchor,
+  Feature,
+  Mass,
+  RoofCellQuad,
+  RoofEdge,
+  RoofPClass,
+  RoofPatch,
+  RoofTClass,
+  Vec3,
+} from '../types';
 import { isTowerMass } from './features';
 import { wallEdgeKey, type WallRecord } from './walls';
 
@@ -16,6 +26,8 @@ export interface RoofEvaluationResult {
   roofs: RoofPatch[];
   roofFeatures: Feature[];
   roofAnchors: Anchor[];
+  /** J1：P4 露台靠墙边对应的高墙段键（供 evaluateOpenings 开向露台的门） */
+  terraceDoorWallKeys: Set<string>;
 }
 
 interface BoundaryHalfEdge {
@@ -194,6 +206,7 @@ export function evaluateRoofs(
   const roofs: RoofPatch[] = [];
   const roofFeatures: Feature[] = [];
   const roofAnchors: Anchor[] = [];
+  const terraceDoorWallKeys = new Set<string>();
 
   let nextRoofId = 1;
 
@@ -293,11 +306,82 @@ export function evaluateRoofs(
           ),
         );
 
-        // R15 检测：单格单层独立体块 -> 攒尖亭（C03）
+        // R15 检测：单格单层独立体块 -> 攒尖亭（C03 / P1）
         const isPavilionSpire = mass.cells.length === 1 && level === 1;
-        // R16 检测：单格达 4 层独立体块顶层 -> 阁攒尖顶（C12）
+        // R16 检测：单格达 4 层独立体块顶层 -> 阁攒尖顶（C12 / P2）
         const isTowerTopSpire =
           isTowerMass(mass) && level === mass.cells[mass.cells.length - 1].y;
+
+        // J1 P2 阁顶检测：屋面只有 1 格，且它下面是连续 3 层以上（含本层 >= 3 层）的单格
+        const isP2TowerTop =
+          isTowerTopSpire ||
+          (patchCells.length === 1 &&
+            level >= 3 &&
+            (() => {
+              const q0 = patchCells[0];
+              for (let y = 1; y < level; y++) {
+                if (!voxels.has(coordKey(q0, y))) return false;
+              }
+              return true;
+            })());
+
+        // J1 P3 廊屋顶检测：屋面片中包含位于廊桥/过街楼上方的悬空桥格
+        const isBridgeRoof = patchCells.some((qid) => {
+          if (voxels.has(coordKey(qid, level - 1))) return false;
+          const q = grid.quads[qid];
+          for (const [eA, eB] of [
+            [0, 2],
+            [1, 3],
+          ] as const) {
+            const nA = q.edges[eA].neighborId;
+            const nB = q.edges[eB].neighborId;
+            if (nA === null || nB === null) continue;
+            let gA = true;
+            let gB = true;
+            for (let y = level; y >= 0; y--) {
+              if (!voxels.has(coordKey(nA, y))) gA = false;
+              if (!voxels.has(coordKey(nB, y))) gB = false;
+            }
+            if (gA && gB) return true;
+          }
+          return false;
+        });
+
+        // J1 P4 露台检测：屋面 <= 2 格，且至少有两条不相对的高墙边（外法线不平行 |n1·n2| < 0.85）
+        let isConcaveTerrace = false;
+        if (patchCells.length <= 2 && highWallEdges.length >= 2) {
+          for (let a = 0; a < highWallEdges.length && !isConcaveTerrace; a++) {
+            for (let b = a + 1; b < highWallEdges.length; b++) {
+              const dot =
+                highWallEdges[a].outward.x * highWallEdges[b].outward.x +
+                highWallEdges[a].outward.z * highWallEdges[b].outward.z;
+              if (Math.abs(dot) < 0.85) {
+                isConcaveTerrace = true;
+                break;
+              }
+            }
+          }
+        }
+
+        // J1 P1–P8 屋面类型分类（严格按 docs/06 第 4.2 节优先级顺序）
+        let pClass: RoofPClass;
+        if (isPavilionSpire) {
+          pClass = 'P1';
+        } else if (isP2TowerTop) {
+          pClass = 'P2';
+        } else if (isBridgeRoof) {
+          pClass = 'P3';
+        } else if (isConcaveTerrace) {
+          pClass = 'P4';
+        } else if (highWallEdges.length > 0 && (patchCells.length <= 2 || !hasInteriorCell)) {
+          pClass = 'P5';
+        } else if (hasInteriorCell) {
+          pClass = 'P6';
+        } else if (patchCells.length === 1) {
+          pClass = 'P7';
+        } else {
+          pClass = 'P8';
+        }
 
         let kind: RoofPatch['kind'] = 'gable';
         if (isPavilionSpire || isTowerTopSpire) {
@@ -489,8 +573,8 @@ export function evaluateRoofs(
           ];
         }
 
-        // R10：屋面片的短边外墙标记为 gable 山墙（分户墙 party 按 R5 保留）
-        if ((kind === 'gable' || kind === 'lean_to') && ridgeDir !== null) {
+        // R10：屋面片的短边外墙标记为 gable 山墙（P4 平顶露台不标山墙，分户墙 party 按 R5 保留）
+        if (pClass !== 'P4' && (kind === 'gable' || kind === 'lean_to') && ridgeDir !== null) {
           for (const qid of patchCells) {
             for (let ei = 0; ei < 4; ei++) {
               const rec = wallRecordByKey.get(wallEdgeKey(qid, level, ei));
@@ -505,18 +589,27 @@ export function evaluateRoofs(
           }
         }
 
-        // B1：按 docs/05 第 4.2 节生成高度场边界分类 edges（eave / gable / abut）与每格四角 cellQuads
+        // B1 + J1：生成高度场边界分类 edges（eave / gable / abut）与 T1–T8 屋面边缘分类
         const baseY = levelTopY(level);
         const cos35 = Math.cos((35 * Math.PI) / 180);
         const roofEdges: RoofEdge[] = [];
+        let hasPartyGableEnd = false;
+        let terraceDoorAssigned = false;
+
         for (const he of boundaryEdges) {
+          const q = grid.quads[he.quadId];
+          const edgeMeta = q.edges[he.edgeIdx];
+          const nid = edgeMeta.neighborId;
           const rec = wallRecordByKey.get(wallEdgeKey(he.quadId, level, he.edgeIdx));
+
           let eKind: RoofEdge['kind'] = 'eave';
           if (he.againstHighWall) {
             eKind = 'abut';
           } else if (rec && rec.segment.kind === 'party') {
             eKind = 'gable';
+            hasPartyGableEnd = true;
           } else if (
+            pClass !== 'P4' &&
             (kind === 'gable' || kind === 'lean_to') &&
             patchCells.length > 1 &&
             !hasInteriorCell &&
@@ -527,15 +620,65 @@ export function evaluateRoofs(
               eKind = 'gable';
             }
           }
-          roofEdges.push({
+
+          // J1 T1–T8 边缘分类（docs/06 第 4.3 节）
+          let tClass: RoofTClass;
+          let abutPalette: RoofEdge['abutPalette'];
+
+          if (pClass === 'P4') {
+            if (he.againstHighWall) {
+              tClass = 'T8';
+              // 至少在一条靠墙高墙边开一扇门通往露台（优先同体块高墙以保证增量一致性）
+              if (!terraceDoorAssigned && nid !== null && edgeMeta.neighborEdgeIdx >= 0) {
+                const highVoxel = voxels.get(coordKey(nid, level + 1));
+                if (highVoxel && highVoxel.palette === mass.palette) {
+                  terraceDoorWallKeys.add(wallEdgeKey(nid, level + 1, edgeMeta.neighborEdgeIdx));
+                  terraceDoorAssigned = true;
+                }
+              }
+            } else {
+              tClass = 'T7';
+            }
+          } else if (he.againstHighWall) {
+            const nbrSameLevel = nid !== null ? voxels.get(coordKey(nid, level)) : undefined;
+            const nbrUpper = nid !== null ? voxels.get(coordKey(nid, level + 1)) : undefined;
+            if (nbrSameLevel && nbrSameLevel.palette !== mass.palette) {
+              tClass = 'T5';
+              abutPalette = nbrSameLevel.palette;
+            } else if (nbrUpper && nbrUpper.palette !== mass.palette) {
+              tClass = 'T5';
+              abutPalette = nbrUpper.palette;
+            } else {
+              tClass = 'T3';
+            }
+          } else if (rec && rec.segment.kind === 'party') {
+            tClass = 'T4';
+          } else if (eKind === 'gable') {
+            tClass = 'T6';
+          } else {
+            // eKind === 'eave'：检查邻格下一层是否有屋面（T2 短出檐 0.14），否则为 T1（0.22）
+            const hasLowerNeighborRoof =
+              level >= 2 &&
+              nid !== null &&
+              voxels.has(coordKey(nid, level - 1)) &&
+              !voxels.has(coordKey(nid, level));
+            tClass = hasLowerNeighborRoof ? 'T2' : 'T1';
+          }
+
+          const edgeObj: RoofEdge = {
             a: { x: he.pA.x, y: baseY, z: he.pA.z },
             b: { x: he.pB.x, y: baseY, z: he.pB.z },
             outward: { x: he.outward.x, y: 0, z: he.outward.z },
             kind: eKind,
-          });
+            tClass,
+          };
+          if (abutPalette !== undefined) {
+            edgeObj.abutPalette = abutPalette;
+          }
+          roofEdges.push(edgeObj);
         }
 
-        // R11 合院天井：若存在四邻都在屋面片内的内部格，挖空该内部格并将其四边作为内环 eave 边
+        // R11 合院天井：若存在四邻都在屋面片内的内部格，挖空该内部格并将其四边作为内环 eave (T1) 边
         const interiorCellSet = new Set<number>();
         if (kind === 'courtyard') {
           for (const qid of patchCells) {
@@ -552,6 +695,7 @@ export function evaluateRoofs(
                   b: { x: pA.x, y: baseY, z: pA.z },
                   outward: { x: -nOut.x, y: 0, z: -nOut.z },
                   kind: 'eave',
+                  tClass: 'T1',
                 });
               }
             }
@@ -585,6 +729,8 @@ export function evaluateRoofs(
           cellIds: patchCells,
           edges: roofEdges,
           cellQuads,
+          pClass,
+          isOverhangingGable: pClass === 'P8' && !hasPartyGableEnd,
         });
       }
     }
@@ -594,5 +740,6 @@ export function evaluateRoofs(
     roofs,
     roofFeatures,
     roofAnchors,
+    terraceDoorWallKeys,
   };
 }

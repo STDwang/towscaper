@@ -43,8 +43,8 @@ export function evaluateSkeleton(
     cellMassMap,
   );
 
-  // 4. R9 + R10 + R11（含 R15 亭 / R16 阁顶层攒尖与雨链/檐角挂点）
-  const { roofs, roofFeatures, roofAnchors } = evaluateRoofs(
+  // 4. R9 + R10 + R11（含 R15 亭 / R16 阁顶层攒尖、J1 P1–P8/T1–T8 分类与雨链/檐角挂点）
+  const { roofs, roofFeatures, roofAnchors, terraceDoorWallKeys } = evaluateRoofs(
     grid,
     voxels,
     masses,
@@ -52,13 +52,14 @@ export function evaluateSkeleton(
     nextFeatureId,
   );
 
-  // 5. R6 + R7 + R8：外墙开洞（门、铺面、后门、窗、美人靠）
+  // 5. R6 + R7 + R8（含 J1 T8 露台高墙开门）：外墙开洞
   const { balconyFeatures } = evaluateOpenings(
     voxels,
     wallRecords,
     cellMassMap,
     seed,
     nextFeatureId,
+    terraceDoorWallKeys,
   );
 
   // 6. R12 + R13 + R14：挑楼斜撑、廊桥/过街楼、吊脚柱

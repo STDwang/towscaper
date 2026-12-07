@@ -518,7 +518,7 @@ export class SkeletonSession {
         singleMassArr,
         this.cellTempMassMap,
       );
-      const { roofs, roofFeatures, roofAnchors } = evaluateRoofs(
+      const { roofs, roofFeatures, roofAnchors, terraceDoorWallKeys } = evaluateRoofs(
         this.grid,
         voxels,
         singleMassArr,
@@ -531,6 +531,7 @@ export class SkeletonSession {
         this.cellTempMassMap,
         this.seed,
         nextDummyFeatureId,
+        terraceDoorWallKeys,
       );
       const supports = evaluateSupports(this.grid, voxels, singleMassArr, this.cellTempMassMap);
 
