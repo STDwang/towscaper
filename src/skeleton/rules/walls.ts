@@ -3,6 +3,7 @@ import { quadEdgeOutwardNormal } from '../../game/quadGrid';
 import type { IrregularQuadGrid } from '../../game/types';
 import { LAYER_HEIGHT, levelBottomY } from '../constants';
 import type { Mass, Vec3, WallSegment, WallWClass } from '../types';
+import { buildVertexQuadRings, isV5Corner } from './corners';
 
 export interface WallRecord {
   segment: WallSegment;
@@ -66,10 +67,12 @@ export function evaluateWalls(
   voxels: VoxelGrid,
   masses: Mass[],
   cellMassMap: Map<string, number>,
+  existingVertexRings?: Map<number, number[]>,
 ): WallEvaluationResult {
   const walls: WallSegment[] = [];
   const records: WallRecord[] = [];
   const recordByKey = new Map<string, WallRecord>();
+  const vertexRings = existingVertexRings ?? buildVertexQuadRings(grid);
 
   let nextWallId = 1;
 
@@ -96,8 +99,35 @@ export function evaluateWalls(
         const vB = quad.verts[(edgeIdx + 1) % 4];
         const n = quadEdgeOutwardNormal(quad, edgeIdx);
 
-        const a: Vec3 = { x: vA.x, y: baseY, z: vA.z };
-        const b: Vec3 = { x: vB.x, y: baseY, z: vB.z };
+        let ax = vA.x;
+        let az = vA.z;
+        let bx = vB.x;
+        let bz = vB.z;
+
+        // J3 V5 窄缝（docs/06 第 4.5 节）：若外墙端点所在角点为 V5（两栋只碰一角），
+        // 各自向本格中心方向后退 0.08，使双方墙角水平距离 >= 0.12（> 0.10 门禁），彻底消除红线 Z3
+        if (nbrMassId === undefined) {
+          const vidA = quad.vertIndices[edgeIdx];
+          const vidB = quad.vertIndices[(edgeIdx + 1) % 4];
+          const V5_PULLBACK = 0.08;
+          if (isV5Corner(vertexRings, voxels, vidA, level)) {
+            const dx = quad.center.x - ax;
+            const dz = quad.center.z - az;
+            const dLen = Math.hypot(dx, dz) || 1;
+            ax += (dx / dLen) * V5_PULLBACK;
+            az += (dz / dLen) * V5_PULLBACK;
+          }
+          if (isV5Corner(vertexRings, voxels, vidB, level)) {
+            const dx = quad.center.x - bx;
+            const dz = quad.center.z - bz;
+            const dLen = Math.hypot(dx, dz) || 1;
+            bx += (dx / dLen) * V5_PULLBACK;
+            bz += (dz / dLen) * V5_PULLBACK;
+          }
+        }
+
+        const a: Vec3 = { x: ax, y: baseY, z: az };
+        const b: Vec3 = { x: bx, y: baseY, z: bz };
         const outward: Vec3 = { x: n.x, y: 0, z: n.z };
 
         // R5：同层邻格属于另一体块 -> 分户墙

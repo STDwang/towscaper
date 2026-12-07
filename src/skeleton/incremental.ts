@@ -3,6 +3,7 @@ import { quadEdgeOutwardNormal } from '../game/quadGrid';
 import type { IrregularQuadGrid, PaletteId, VoxelData } from '../game/types';
 import { PLINTH_HEIGHT, RIDGE_HEIGHT, levelBottomY, levelTopY } from './constants';
 import { hashU32 } from './hash';
+import { buildVertexQuadRings, evaluateCorners } from './rules/corners';
 import { isTowerMass } from './rules/features';
 import { evaluateOpenings } from './rules/openings';
 import { evaluateRoofs } from './rules/roofs';
@@ -76,6 +77,7 @@ export class SkeletonSession {
   private cellTempMassMap = new Map<string, number>();
   /** `quadId -> 当前该格存在的 y >= 1 房屋体素数量` */
   private buildingCountByQuad: Int32Array;
+  private vertexRings: Map<number, number[]>;
   private nextTempMassId = 1;
   private currentSkeleton: Skeleton;
 
@@ -84,9 +86,10 @@ export class SkeletonSession {
     this.seed = seed;
     this.revision = revision;
     this.buildingCountByQuad = new Int32Array(grid.quads.length);
+    this.vertexRings = buildVertexQuadRings(grid);
     this.quadCaches = new Array<QuadLocalCache>(grid.quads.length);
     this.rebuildAll(initialVoxels);
-    this.currentSkeleton = this.assemble();
+    this.currentSkeleton = this.assemble(initialVoxels);
   }
 
   getSkeleton(): Skeleton {
@@ -155,7 +158,7 @@ export class SkeletonSession {
     const rebuiltMasses = this.buildMassCachesForSubset(voxels, Array.from(candidateVoxels.values()));
 
     this.massCaches = [...cleanMasses, ...rebuiltMasses].sort(compareMassCache);
-    this.currentSkeleton = this.assemble();
+    this.currentSkeleton = this.assemble(voxels);
     return this.currentSkeleton;
   }
 
@@ -167,7 +170,7 @@ export class SkeletonSession {
     if (edits.length > 16) {
       this.revision += edits.length;
       this.rebuildAll(voxels);
-      this.currentSkeleton = this.assemble();
+      this.currentSkeleton = this.assemble(voxels);
       return this.currentSkeleton;
     }
     for (const edit of edits) {
@@ -176,16 +179,21 @@ export class SkeletonSession {
     return this.currentSkeleton;
   }
 
+  /**
+   * 收集受影响的格子：中心格 + 共享顶点的全部邻格（含对角格，覆盖 J3 V5 墙角后退联动）。
+   */
   private collectDirtyQuads(centerQuadId: number): number[] {
-    const out: number[] = [];
-    if (centerQuadId < 0 || centerQuadId >= this.grid.quads.length) return out;
-    out.push(centerQuadId);
+    if (centerQuadId < 0 || centerQuadId >= this.grid.quads.length) return [];
+    const visited = new Set<number>([centerQuadId]);
     const quad = this.grid.quads[centerQuadId];
-    for (let ei = 0; ei < 4; ei++) {
-      const nid = quad.edges[ei].neighborId;
-      if (nid !== null) out.push(nid);
+    for (let i = 0; i < 4; i++) {
+      const vid = quad.vertIndices[i];
+      const ring = this.vertexRings.get(vid);
+      if (ring) {
+        for (const qid of ring) visited.add(qid);
+      }
     }
-    return out;
+    return Array.from(visited);
   }
 
   private collectLocalDirtyQuads2Ring(centerQuadId: number): number[] {
@@ -517,6 +525,7 @@ export class SkeletonSession {
         voxels,
         singleMassArr,
         this.cellTempMassMap,
+        this.vertexRings,
       );
       const { roofs, roofFeatures, roofAnchors, terraceDoorWallKeys } = evaluateRoofs(
         this.grid,
@@ -605,7 +614,7 @@ export class SkeletonSession {
   /**
    * 按与全量 evaluateSkeleton 严格一致的顺序合并缓存并重排连续 ID。
    */
-  private assemble(): Skeleton {
+  private assemble(voxels: VoxelGrid): Skeleton {
     const plinths: Plinth[] = [];
     const openWater: number[] = [];
     const dockFeatures: Feature[] = [];
@@ -706,6 +715,14 @@ export class SkeletonSession {
       ...boatSpotAnchors,
     ];
 
+    const finalCellMassMap = new Map<string, number>();
+    for (const m of masses) {
+      for (const cell of m.cells) {
+        finalCellMassMap.set(coordKey(cell.quadId, cell.y), m.id);
+      }
+    }
+    const corners = evaluateCorners(this.grid, voxels, finalCellMassMap, this.vertexRings);
+
     return {
       revision: this.revision,
       seed: this.seed,
@@ -717,6 +734,7 @@ export class SkeletonSession {
       features,
       anchors,
       openWater,
+      corners,
     };
   }
 }

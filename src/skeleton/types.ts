@@ -10,6 +10,17 @@ export interface Vec3 {
   z: number;
 }
 
+/** docs/06 第 4.5 节：V 组竖向转角分类 */
+export type CornerVClass = 'V1' | 'V2' | 'V3' | 'V4' | 'V5' | 'V6' | 'V7' | 'V8';
+
+export interface CornerJoint {
+  vertexId: number;
+  level: number;
+  pos: Vec3;
+  vClass: CornerVClass;
+  massIds: number[];
+}
+
 export interface Skeleton {
   revision: number; // 每次编辑加一
   seed: number; // 岛种子
@@ -21,6 +32,8 @@ export interface Skeleton {
   features: Feature[]; // 埠头、亭、阁、池、天井院、美人靠
   anchors: Anchor[]; // 给置景和意象用的挂点
   openWater: number[]; // 空水面的格子编号
+  /** J3：按角点与楼层分类的 V1–V8 竖向转角数组 */
+  corners?: CornerJoint[];
 }
 
 export interface Mass {

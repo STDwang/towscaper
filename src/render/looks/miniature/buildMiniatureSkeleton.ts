@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { PaletteId } from '../../../game/types';
-import { levelTopY } from '../../../skeleton/constants';
+import { LAYER_HEIGHT, levelTopY } from '../../../skeleton/constants';
 import {
   ROOF_EAVE_CORNER_LIFT,
   ROOF_EAVE_OVERHANG,
@@ -1808,6 +1808,32 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       buckets.roof,
       buckets.water_accent,
     );
+  }
+
+  // 6. J3 V 组竖向转角细节：一层凸角抱角石（V2）与凹角阴角线（V3）
+  if (skeleton.corners) {
+    for (const corner of skeleton.corners) {
+      if (corner.level < 1) continue;
+      if (corner.vClass === 'V2' && corner.level === 1) {
+        // 一层凸角在勒脚高度做抱角石（高 0.14，截面 0.068）
+        buckets.plinth.addOrientedBox(
+          { x: corner.pos.x, y: corner.pos.y + 0.07, z: corner.pos.z },
+          { x: 1, y: 0, z: 0 },
+          UP,
+          { x: 0, y: 0, z: 1 },
+          0.036,
+          0.07,
+          0.036,
+        );
+      } else if (corner.vClass === 'V3') {
+        // 凹角竖向细深色阴角线，强化立体转折层次
+        buckets.opening.addBeam(
+          { x: corner.pos.x, y: corner.pos.y, z: corner.pos.z },
+          { x: corner.pos.x, y: corner.pos.y + LAYER_HEIGHT, z: corner.pos.z },
+          0.024,
+        );
+      }
+    }
   }
 
   // 创建素模哑光材质（严格低饱和、无发光、无高光）
