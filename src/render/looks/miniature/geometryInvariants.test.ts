@@ -65,7 +65,7 @@ function collectMeshes(group: THREE.Group): THREE.Mesh[] {
   return out;
 }
 
-test('[05-7.1] 台基实心：每个未被房屋占据的台基格顶面中心被铺地三角形覆盖', () => {
+test('[05-7.1] 台基实心：每个未被房屋占据的台基格顶面中心被法线朝 +Y（绕序正向）的铺地三角形覆盖', () => {
   const violations: string[] = [];
   for (const c of CASES) {
     const occupiedQuads = new Set<number>();
@@ -99,7 +99,15 @@ test('[05-7.1] 台基实心：每个未被房屋占据的台基格顶面中心�
           if (Math.abs(y0 - PLINTH_HEIGHT) > 0.08 || Math.abs(y1 - PLINTH_HEIGHT) > 0.08 || Math.abs(y2 - PLINTH_HEIGHT) > 0.08) {
             continue;
           }
-          if (pointInTri2D(q.center.x, q.center.z, pos.getX(i0), pos.getZ(i0), pos.getX(i1), pos.getZ(i1), pos.getX(i2), pos.getZ(i2))) {
+          // 严格检查三角形几何绕序法线朝 +Y（防止 FrontSide 背面剔除造成空心槽红线 Z4）
+          const x0 = pos.getX(i0), z0 = pos.getZ(i0);
+          const x1 = pos.getX(i1), z1 = pos.getZ(i1);
+          const x2 = pos.getX(i2), z2 = pos.getZ(i2);
+          const abx = x1 - x0, abz = z1 - z0;
+          const acx = x2 - x0, acz = z2 - z0;
+          const ny = abz * acx - abx * acz;
+          if (ny <= 1e-6) continue;
+          if (pointInTri2D(q.center.x, q.center.z, x0, z0, x1, z1, x2, z2)) {
             covered = true;
             break;
           }
@@ -107,7 +115,7 @@ test('[05-7.1] 台基实心：每个未被房屋占据的台基格顶面中心�
         if (covered) break;
       }
       if (!covered) {
-        violations.push(`${c.label} quad=${pl.quadId} 空台基顶面中心未被实心铺地三角形覆盖`);
+        violations.push(`${c.label} quad=${pl.quadId} 空台基顶面中心未被法线朝 +Y 的实心铺地三角形覆盖`);
       }
     }
     built.dispose();

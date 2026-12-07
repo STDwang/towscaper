@@ -359,25 +359,40 @@ function projectPointToSegmentXZ(p: Vec3, a: Vec3, b: Vec3): Vec3 {
   };
 }
 
-function buildPlinthGeometry(plinth: Plinth, stoneBucket: GeometryBucket): void {
+/**
+ * B2 实心台基几何（docs/05 第 4.3 节）：
+ * - 未被房屋占据的台基格：顶面用严格朝 +Y 绕序的实心石板拼合（消除背面剔除造成的空心槽），
+ *   外轮廓环加外挑 0.03、厚 0.05 的压顶石；
+ * - 被房屋占据的台基格：不铺石板与压顶，沿临水边加墙根勒脚（高 0.09、外凸 0.015）；
+ * - 侧面驳岸仅沿外轮廓环（waterEdges）生成，由顶面 0.36 下探至水面以下 -0.30；
+ * - 每隔 3 段非河埠头临水侧面在水线处加半圆暗拱（深色凹陷，不镂空）；
+ * - R2 河埠头石阶宽为边长 60% 居中，由台基顶面逐级下探至水面以下 -0.10。
+ */
+function buildPlinthGeometry(
+  plinth: Plinth,
+  isOccupied: boolean,
+  stoneBucket: GeometryBucket,
+  openingBucket: GeometryBucket,
+): void {
   const c = plinth.corners;
   if (c.length < 4) return;
-  const baseDepth = -0.22;
+  const baseDepth = -0.3;
 
-  // 顶面石板（CCW-from-+Y，法线朝 +Y：三点顺序 (0, 3, 2) 与 (0, 2, 1)）
-  stoneBucket.addQuad(c[0], c[3], c[2], c[1], UP);
-
-  // 四周侧面驳岸
-  for (let i = 0; i < 4; i++) {
-    const aTop = c[i];
-    const bTop = c[(i + 1) % 4];
-    const aBot: Vec3 = { x: aTop.x, y: baseDepth, z: aTop.z };
-    const bBot: Vec3 = { x: bTop.x, y: baseDepth, z: bTop.z };
-    // 外法线指向外侧：从 +Y 俯视 a->b 是 CCW，外侧在右侧，因此 (aBot, bBot, bTop, aTop) 朝外
-    stoneBucket.addQuad(aBot, bBot, bTop, aTop);
+  // 1. 仅空台基格生成顶面实心石板（严格保证绕序法线朝 +Y，杜绝 FrontSide 背面剔除空心）
+  if (!isOccupied) {
+    stoneBucket.addUpwardTriRaw(
+      c[0].x, c[0].y, c[0].z,
+      c[1].x, c[1].y, c[1].z,
+      c[2].x, c[2].y, c[2].z,
+    );
+    stoneBucket.addUpwardTriRaw(
+      c[0].x, c[0].y, c[0].z,
+      c[2].x, c[2].y, c[2].z,
+      c[3].x, c[3].y, c[3].z,
+    );
   }
 
-  // 临水驳岸压顶条与 R2 河埠头石阶
+  // 2. 仅沿外轮廓环（waterEdges）生成侧面驳岸、压顶/勒脚、水线暗拱与 R2 河埠头
   for (const we of plinth.waterEdges) {
     const dx = we.b.x - we.a.x;
     const dz = we.b.z - we.a.z;
@@ -389,24 +404,61 @@ function buildPlinthGeometry(plinth: Plinth, stoneBucket: GeometryBucket): void 
     const midX = (we.a.x + we.b.x) * 0.5;
     const midZ = (we.a.z + we.b.z) * 0.5;
 
-    // 沿河石压顶边条
-    stoneBucket.addOrientedBox(
-      { x: midX - outward.x * 0.04, y: plinth.height + 0.015, z: midZ - outward.z * 0.04 },
-      right,
-      UP,
-      outward,
-      len * 0.5,
-      0.018,
-      0.055,
-    );
+    // 外侧面驳岸（从 0.36 下探至 -0.30），按 outward 校验正面绕序
+    const aTop: Vec3 = { x: we.a.x, y: plinth.height, z: we.a.z };
+    const bTop: Vec3 = { x: we.b.x, y: plinth.height, z: we.b.z };
+    const aBot: Vec3 = { x: we.a.x, y: baseDepth, z: we.a.z };
+    const bBot: Vec3 = { x: we.b.x, y: baseDepth, z: we.b.z };
+    // (bBot - aBot) x (bTop - aBot) = (dx, 0, dz) x (dx, h, dz) = (-dz*h, 0, dx*h)
+    const crossDot = (-dz) * outward.x + dx * outward.z;
+    if (crossDot >= 0) {
+      stoneBucket.addQuad(aBot, bBot, bTop, aTop, outward);
+    } else {
+      stoneBucket.addQuad(bBot, aBot, aTop, bTop, outward);
+    }
 
-    // R2 河埠头：3 级逐级入水石阶
+    if (!isOccupied) {
+      // 空台基外轮廓压顶石：外挑 0.03、厚 0.05（内收 0.05 盖住边缘，总进深 0.08）
+      const capDepth = 0.08;
+      const capOutOffset = 0.03 - capDepth * 0.5; // -0.01，使外沿刚好外挑 +0.03
+      stoneBucket.addOrientedBox(
+        {
+          x: midX + outward.x * capOutOffset,
+          y: plinth.height,
+          z: midZ + outward.z * capOutOffset,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5 + 0.02,
+        0.025,
+        capDepth * 0.5,
+      );
+    } else {
+      // 被房屋占据的台基格：不加铺地与压顶，墙根加一圈勒脚（高 0.09、外凸 0.015）
+      stoneBucket.addOrientedBox(
+        {
+          x: midX + outward.x * 0.0075,
+          y: plinth.height + 0.045,
+          z: midZ + outward.z * 0.0075,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5,
+        0.045,
+        0.015,
+      );
+    }
+
+    // 3. R2 河埠头：宽为边长 60% 居中，从台基顶面逐级下探至水面以下 -0.10
     if (we.hasDock) {
-      const dockWidth = Math.min(len * 0.58, 0.56);
-      for (let step = 0; step < 3; step++) {
-        const stepOut = 0.09 + step * 0.14;
-        const stepTop = plinth.height - 0.08 - step * 0.11;
-        const stepThick = 0.09;
+      const dockWidth = len * 0.6;
+      const stepCount = 4;
+      for (let step = 0; step < stepCount; step++) {
+        const stepOut = 0.07 + step * 0.11;
+        const stepTop = plinth.height - 0.09 - step * 0.11; // 0.27, 0.16, 0.05, -0.06
+        const stepThick = 0.1; // 最底级底部达 -0.16 < -0.10
         stoneBucket.addOrientedBox(
           {
             x: midX + outward.x * stepOut,
@@ -418,8 +470,42 @@ function buildPlinthGeometry(plinth: Plinth, stoneBucket: GeometryBucket): void 
           outward,
           dockWidth * 0.5,
           stepThick * 0.5,
-          0.075,
+          0.06,
         );
+      }
+    } else if (len >= 0.7 && (plinth.quadId + we.edgeIdx) % 3 === 0) {
+      // 4. 台基外侧面每隔 3 段在水线处开一个半圆暗拱（深色贴面凹陷，不镂空）
+      const archR = Math.min(len * 0.23, 0.22);
+      const archBaseY = -0.03;
+      const archOff = 0.009;
+      const cx = midX + outward.x * archOff;
+      const cz = midZ + outward.z * archOff;
+      const centerPt: Vec3 = { x: cx, y: archBaseY, z: cz };
+      const segs = 6;
+      for (let s = 0; s < segs; s++) {
+        const a0 = (s / segs) * Math.PI;
+        const a1 = ((s + 1) / segs) * Math.PI;
+        const p0: Vec3 = {
+          x: cx + right.x * (Math.cos(a0) * archR),
+          y: archBaseY + Math.sin(a0) * archR,
+          z: cz + right.z * (Math.cos(a0) * archR),
+        };
+        const p1: Vec3 = {
+          x: cx + right.x * (Math.cos(a1) * archR),
+          y: archBaseY + Math.sin(a1) * archR,
+          z: cz + right.z * (Math.cos(a1) * archR),
+        };
+        // 确保三角形法线指向 outward
+        const v1x = p0.x - centerPt.x, v1y = p0.y - centerPt.y, v1z = p0.z - centerPt.z;
+        const v2x = p1.x - centerPt.x, v2y = p1.y - centerPt.y, v2z = p1.z - centerPt.z;
+        const nx = v1y * v2z - v1z * v2y;
+        const ny = v1z * v2x - v1x * v2z;
+        const nz = v1x * v2y - v1y * v2x;
+        if (nx * outward.x + ny * outward.y + nz * outward.z >= 0) {
+          openingBucket.addTri(centerPt, p0, p1, outward);
+        } else {
+          openingBucket.addTri(centerPt, p1, p0, outward);
+        }
       }
     }
   }
@@ -1330,9 +1416,15 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     return buckets.wall_ink;
   };
 
-  // 1. 台基与河埠头
+  // 1. 台基与河埠头（被 1 层房屋占据的台基格不铺石板与压顶，仅留外侧驳岸与勒脚）
+  const occupiedPlinthQuads = new Set<number>();
+  for (const m of skeleton.masses) {
+    for (const cell of m.cells) {
+      if (cell.y === 1) occupiedPlinthQuads.add(cell.quadId);
+    }
+  }
   for (const plinth of skeleton.plinths) {
-    buildPlinthGeometry(plinth, buckets.plinth);
+    buildPlinthGeometry(plinth, occupiedPlinthQuads.has(plinth.quadId), buckets.plinth, buckets.opening);
   }
 
   // 按 (massId, level) 索引屋面片供山墙/马头墙统一采样 roofHeightAt

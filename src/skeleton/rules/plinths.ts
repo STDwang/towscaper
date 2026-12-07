@@ -1,4 +1,4 @@
-import { coordKey, type VoxelGrid } from '../../game/gridLogic';
+import type { VoxelGrid } from '../../game/gridLogic';
 import { quadEdgeOutwardNormal } from '../../game/quadGrid';
 import type { IrregularQuadGrid } from '../../game/types';
 import { PLINTH_HEIGHT } from '../constants';
@@ -28,9 +28,17 @@ export function evaluatePlinths(
   const dockFeatures: Feature[] = [];
   const dockAnchors: Anchor[] = [];
 
+  // 预统计台基格与建筑格（y >= 1），用于 R2 河埠头前方两格开阔性校验（docs/05 第 4.3 节）
+  const plinthSet = new Set<number>();
+  const houseQuadSet = new Set<number>();
+  for (const v of voxels.values()) {
+    if (v.y === 0) plinthSet.add(v.quadId);
+    else if (v.y >= 1) houseQuadSet.add(v.quadId);
+  }
+
   for (let quadId = 0; quadId < grid.quads.length; quadId++) {
     const quad = grid.quads[quadId];
-    const hasPlinth = voxels.has(coordKey(quadId, 0));
+    const hasPlinth = plinthSet.has(quadId);
 
     if (!hasPlinth) {
       openWater.push(quadId);
@@ -48,7 +56,7 @@ export function evaluatePlinths(
     for (let edgeIdx = 0; edgeIdx < 4; edgeIdx++) {
       const edge = quad.edges[edgeIdx];
       const neighborHasPlinth =
-        edge.neighborId !== null && voxels.has(coordKey(edge.neighborId, 0));
+        edge.neighborId !== null && plinthSet.has(edge.neighborId);
 
       if (neighborHasPlinth) continue;
 
@@ -60,8 +68,24 @@ export function evaluatePlinths(
       const b: Vec3 = { x: vB.x, y: PLINTH_HEIGHT, z: vB.z };
       const outward: Vec3 = { x: n.x, y: 0, z: n.z };
 
-      // R2：临水边按确定性哈希约 1/5 概率出河埠头
-      const hasDock = hashU32(quadId, 0, seed, 100 + edgeIdx) % 5 === 0;
+      // R2 合法性门禁：前方一格必须为空水面（无台基也无上层建筑），且外侧再往外一格非建筑
+      let dockAllowed = true;
+      const n1 = edge.neighborId;
+      if (n1 !== null) {
+        if (plinthSet.has(n1) || houseQuadSet.has(n1)) {
+          dockAllowed = false;
+        } else {
+          const n1Quad = grid.quads[n1];
+          const oppEdge = (edge.neighborEdgeIdx + 2) % 4;
+          const n2 = n1Quad.edges[oppEdge]?.neighborId;
+          if (n2 !== null && n2 !== undefined && houseQuadSet.has(n2)) {
+            dockAllowed = false;
+          }
+        }
+      }
+
+      // R2：满足前方开阔条件的临水边按确定性哈希约 1/5 概率出河埠头
+      const hasDock = dockAllowed && hashU32(quadId, 0, seed, 100 + edgeIdx) % 5 === 0;
 
       waterEdges.push({
         edgeIdx,

@@ -105,8 +105,9 @@ export class SkeletonSession {
       this.recountBuildingsAtQuad(voxels, qid);
     }
 
-    // 2. 仅重算受影响格子的局域台基、池、天井院与环境挂点
-    for (const qid of dirtyQuads) {
+    // 2. 重算受影响 2 环格子的局域台基（R2 河埠头需查前方 2 格）、池、天井院与环境挂点
+    const localDirtyQuads = this.collectLocalDirtyQuads2Ring(edit.quadId);
+    for (const qid of localDirtyQuads) {
       this.quadCaches[qid] = this.computeQuadLocal(voxels, qid);
     }
 
@@ -187,6 +188,29 @@ export class SkeletonSession {
     return out;
   }
 
+  private collectLocalDirtyQuads2Ring(centerQuadId: number): number[] {
+    const visited = new Set<number>();
+    if (centerQuadId < 0 || centerQuadId >= this.grid.quads.length) return [];
+    visited.add(centerQuadId);
+    const ring1: number[] = [];
+    const cQuad = this.grid.quads[centerQuadId];
+    for (let ei = 0; ei < 4; ei++) {
+      const nid = cQuad.edges[ei].neighborId;
+      if (nid !== null && !visited.has(nid)) {
+        visited.add(nid);
+        ring1.push(nid);
+      }
+    }
+    for (const q1 of ring1) {
+      const q = this.grid.quads[q1];
+      for (let ei = 0; ei < 4; ei++) {
+        const n2 = q.edges[ei].neighborId;
+        if (n2 !== null) visited.add(n2);
+      }
+    }
+    return Array.from(visited);
+  }
+
   private recountBuildingsAtQuad(voxels: VoxelGrid, quadId: number): void {
     let count = 0;
     // 扫描常见楼层 1..15；体素数量极小时几乎瞬时完成
@@ -248,7 +272,22 @@ export class SkeletonSession {
         const a: Vec3 = { x: vA.x, y: PLINTH_HEIGHT, z: vA.z };
         const b: Vec3 = { x: vB.x, y: PLINTH_HEIGHT, z: vB.z };
         const outward: Vec3 = { x: n.x, y: 0, z: n.z };
-        const hasDock = hashU32(quadId, 0, this.seed, 100 + edgeIdx) % 5 === 0;
+        // R2 合法性门禁：前方一格必须为空水面（无台基也无上层建筑），且外侧再往外一格非建筑
+        let dockAllowed = true;
+        const n1 = edge.neighborId;
+        if (n1 !== null) {
+          if (voxels.has(coordKey(n1, 0)) || this.buildingCountByQuad[n1] > 0) {
+            dockAllowed = false;
+          } else {
+            const n1Quad = this.grid.quads[n1];
+            const oppEdge = (edge.neighborEdgeIdx + 2) % 4;
+            const n2 = n1Quad.edges[oppEdge]?.neighborId;
+            if (n2 !== null && n2 !== undefined && this.buildingCountByQuad[n2] > 0) {
+              dockAllowed = false;
+            }
+          }
+        }
+        const hasDock = dockAllowed && hashU32(quadId, 0, this.seed, 100 + edgeIdx) % 5 === 0;
 
         waterEdges.push({ edgeIdx, a, b, outward, hasDock });
 
