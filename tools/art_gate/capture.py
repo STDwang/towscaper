@@ -22,10 +22,147 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
+
+C_FIXTURES = [f"C{i:02d}" for i in range(1, 15)]
+J_FIXTURES = [f"J{i:02d}" for i in range(1, 19)]
+
+
+def make_contact_sheet(
+    shots_dir: Path,
+    ids: list[str],
+    out_path: Path,
+    cols: int = 4,
+    tile_w: int = 420,
+) -> None:
+    imgs: list[tuple[str, Image.Image]] = []
+    for fid in ids:
+        p = shots_dir / f"B2_gallery_{fid}.png"
+        if not p.exists():
+            continue
+        im = Image.open(p).convert("RGB")
+        im = im.resize((tile_w, round(im.height * tile_w / im.width)), Image.LANCZOS)
+        imgs.append((fid, im))
+    if not imgs:
+        return
+    tile_h = imgs[0][1].height
+    pad = 12
+    header = 26
+    rows = (len(imgs) + cols - 1) // cols
+    canvas = Image.new(
+        "RGB",
+        (pad + cols * (tile_w + pad), pad + rows * (header + tile_h + pad)),
+        (22, 30, 34),
+    )
+    draw = ImageDraw.Draw(canvas)
+    for idx, (fid, im) in enumerate(imgs):
+        r, c = divmod(idx, cols)
+        x = pad + c * (tile_w + pad)
+        y = pad + r * (header + tile_h + pad)
+        draw.text((x + 4, y + 6), fid, fill=(225, 235, 236))
+        canvas.paste(im, (x, y + header))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_path)
+
+
+def run_b0_suite(base_url: str, out_dir: Path, shots_dir: Path, viewport: tuple[int, int]) -> dict:
+    errors: list[str] = []
+    warnings: list[str] = []
+    captured: list[str] = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--use-gl=angle", "--enable-webgl", "--ignore-gpu-blocklist"],
+        )
+        page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+
+        def on_console(msg):
+            if msg.type == "error":
+                errors.append(f"console.error: {msg.text}")
+            elif "webgl" in msg.text.lower() and msg.type in ("warning", "error"):
+                warnings.append(f"console.{msg.type}: {msg.text}")
+
+        page.on("console", on_console)
+        page.goto(f"{base_url}/?capture=1", wait_until="networkidle")
+        page.wait_for_function("() => Boolean(window.__JIANGNAN_CAPTURE__)")
+        page.evaluate("async () => { await window.__JIANGNAN_CAPTURE__.ready; }")
+        # 隐藏 HUD 确保纯净画面采样
+        page.add_style_tag(content="header, nav, button, .pointer-events-none { opacity: 0 !important; }")
+
+        # 1) B1 演示岛三视角 + 随机岛
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.loadIsland('demo'); b.setBuildCameraPreset('default'); b.step(0.05); }")
+        page.screenshot(path=str(shots_dir / "B1_build_overview.png"))
+        captured.append("B1_build_overview.png")
+
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.setBuildCameraPreset('low'); b.step(0.016); }")
+        page.screenshot(path=str(shots_dir / "B1_build_low.png"))
+        captured.append("B1_build_low.png")
+
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.setBuildCameraPreset('back'); b.step(0.016); }")
+        page.screenshot(path=str(shots_dir / "B1_build_back.png"))
+        captured.append("B1_build_back.png")
+
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.loadIsland('random', 20261206); b.setBuildCameraPreset('default'); b.step(0.05); }")
+        page.screenshot(path=str(shots_dir / "B1_random_overview.png"))
+        captured.append("B1_random_overview.png")
+
+        # 2) B4 两种悬停提示
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.loadIsland('demo'); b.setBuildCameraPreset('default'); b.setHoverPreview('build'); b.step(0.016); }")
+        page.screenshot(path=str(shots_dir / "B4_hover_build.png"))
+        captured.append("B4_hover_build.png")
+
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.setHoverPreview('remove'); b.step(0.016); }")
+        page.screenshot(path=str(shots_dir / "B4_hover_remove.png"))
+        captured.append("B4_hover_remove.png")
+        page.evaluate("() => { window.__JIANGNAN_CAPTURE__.setHoverPreview('none'); }")
+
+        # 3) B3 落块动画 6 帧（每 0.06s 一帧）
+        page.evaluate("() => { const b = window.__JIANGNAN_CAPTURE__; b.loadIsland('demo'); b.setBuildCameraPreset('default'); b.triggerDemoPlace(); b.step(0.0); }")
+        for idx in range(6):
+            if idx > 0:
+                page.evaluate("() => { window.__JIANGNAN_CAPTURE__.step(0.06); }")
+            fname = f"B3_place_{idx:02d}.png"
+            page.screenshot(path=str(shots_dir / fname))
+            captured.append(fname)
+
+        # 4) B2 全部 32 个图鉴构型（C01–C14 + J01–J18）
+        for fid in C_FIXTURES + J_FIXTURES:
+            ok = page.evaluate(f"() => {{ const b = window.__JIANGNAN_CAPTURE__; const r = b.loadGalleryFixture('{fid}'); b.step(0.016); return r; }}")
+            if ok:
+                fname = f"B2_gallery_{fid}.png"
+                page.screenshot(path=str(shots_dir / fname))
+                captured.append(fname)
+
+        # 5) 回归检查：入画 S1 仍可正常进入且画面不退步
+        page.evaluate("() => { window.__JIANGNAN_CAPTURE__.gotoShot('S1', 4.0); }")
+        page.evaluate("async () => { await window.__JIANGNAN_CAPTURE__.ready; }")
+        page.wait_for_timeout(350)
+        page.evaluate("() => { window.__JIANGNAN_CAPTURE__.step(0.016); }")
+        page.screenshot(path=str(shots_dir / "S1_regression.png"))
+        captured.append("S1_regression.png")
+
+        browser.close()
+
+    # 自动拼图（存到 out_dir 根目录供提交与评审）
+    make_contact_sheet(shots_dir, C_FIXTURES, out_dir / "B2_gallery_sheet.png", cols=4, tile_w=420)
+    make_contact_sheet(shots_dir, J_FIXTURES, out_dir / "B2_gallery_joints_sheet.png", cols=4, tile_w=420)
+
+    s1_ref = ROOT / "artifacts" / "gate" / "M1_S1_r4" / "shots" / "S1_plum_boat.png"
+    s1_ssim = compute_ssim(s1_ref, shots_dir / "S1_regression.png") if s1_ref.exists() else None
+
+    return {
+        "suite": "build_b0",
+        "captured_count": len(captured),
+        "captured": captured,
+        "s1_regression_ssim": round(s1_ssim, 6) if s1_ssim is not None else None,
+        "errors": errors,
+        "webgl_warnings": warnings,
+    }
 
 
 def compute_ssim(path_a: Path, path_b: Path) -> float:
@@ -146,6 +283,7 @@ def main() -> int:
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--verify-repeat", action="store_true", help="连续采样两次并校验 SSIM >= 0.995")
+    ap.add_argument("--suite", choices=["baseline", "build_b0"], default="baseline")
     args = ap.parse_args()
 
     out_dir = args.out if args.out.is_absolute() else (ROOT / args.out)
@@ -163,6 +301,19 @@ def main() -> int:
     base_url = f"http://127.0.0.1:{args.port}"
 
     try:
+        if args.suite == "build_b0":
+            result = run_b0_suite(base_url, out_dir, shots_dir, (args.width, args.height))
+            (out_dir / "b0_summary.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            ok = (
+                not result["errors"]
+                and not result["webgl_warnings"]
+                and (result["s1_regression_ssim"] is None or result["s1_regression_ssim"] >= 0.98)
+            )
+            return 0 if ok else 1
+
         tel1 = run_capture_session(base_url, shots_dir, (args.width, args.height), suffix="")
         result = {"run1": tel1}
 

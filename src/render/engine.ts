@@ -60,6 +60,7 @@ import { createCinePostPipeline, type CinePostPipeline } from './post/cinePost';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
+import { getGalleryFixtureById } from '../skeleton/galleryFixtures';
 import { createS1SliceScene, type S1SliceScene } from '../tour/s1SliceScene';
 
 interface VoxelCoord {
@@ -1792,6 +1793,108 @@ export class JiangnanEngine {
     this.rebuildSubtleWaterGrid();
     this.rebuildWaterPickPlane();
     this.loadIsland(createV2DemoIsland(this.quadGrid), false);
+  }
+
+  /**
+   * 采样桥专用：加载单个图鉴构型（C01–C14 / J01–J18）并以 45° 构图机位对准包围盒中心
+   */
+  public loadGalleryFixture(id: string): boolean {
+    const fix = getGalleryFixtureById(id);
+    if (!fix) return false;
+    this.setViewMode('build');
+    this.history.clear();
+    this.islandSeed = fix.seed;
+    this.quadGrid = fix.grid;
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.loadIsland(fix.voxels, false);
+    this.hoverFrame.visible = false;
+
+    const box = new THREE.Box3().setFromObject(this.worldGroup);
+    const center = new THREE.Vector3(0, 0.8, 0);
+    const size = new THREE.Vector3(3, 2, 3);
+    if (!box.isEmpty()) {
+      box.getCenter(center);
+      box.getSize(size);
+    }
+    const radius = Math.max(2.2, Math.hypot(size.x, size.y, size.z) * 0.55);
+    const dist = radius * 2.55;
+    // 45° 方位角 + ~32° 俯仰角清晰展示图鉴构型
+    this.camera.fov = 30;
+    this.camera.position.set(
+      center.x + dist * 0.62,
+      center.y + dist * 0.54,
+      center.z + dist * 0.62,
+    );
+    this.controls.target.copy(center);
+    this.camera.lookAt(center);
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+    return true;
+  }
+
+  /**
+   * 采样桥专用：切换搭建模式标准采样机位（默认 / 22°低视角 / 背面 / 远景）
+   */
+  public setBuildCameraPreset(preset: 'default' | 'low' | 'back' | 'far'): void {
+    this.setViewMode('build');
+    const target = new THREE.Vector3(0, 1.1, 0);
+    this.camera.fov = 30;
+    if (preset === 'low') {
+      // 俯仰约 22 度低视角，暴露屋面与檐下破绽
+      const r = 16.5;
+      const elev = THREE.MathUtils.degToRad(22);
+      const azim = THREE.MathUtils.degToRad(58);
+      this.camera.position.set(
+        Math.sin(azim) * Math.cos(elev) * r,
+        target.y + Math.sin(elev) * r,
+        Math.cos(azim) * Math.cos(elev) * r,
+      );
+    } else if (preset === 'back') {
+      this.camera.position.set(-13.6, 10.8, -7.6);
+    } else if (preset === 'far') {
+      this.camera.position.set(22.0, 17.5, 13.0);
+    } else {
+      this.camera.position.set(13.6, 10.8, 7.6);
+    }
+    this.controls.target.copy(target);
+    this.camera.lookAt(target);
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+  }
+
+  /**
+   * 采样桥专用：在演示岛代表性位置显示建造/拆除悬停提示
+   */
+  public setHoverPreview(kind: 'build' | 'remove' | 'none'): void {
+    if (kind === 'none') {
+      this.hoverFrame.visible = false;
+      return;
+    }
+    const targetEntry = Array.from(this.grid.values()).find((v) => v.y === 1)
+      ?? Array.from(this.grid.values())[0];
+    if (!targetEntry) {
+      this.hoverFrame.visible = false;
+      return;
+    }
+    const quad = this.quadGrid.quads[targetEntry.quadId];
+    if (!quad) return;
+    const yLayer = kind === 'build' ? Math.min(6, targetEntry.y + 1) : targetEntry.y;
+    this.updateHoverGeometry(quad, yLayer);
+    this.hoverMat.color.copy(kind === 'build' ? _hoverBuildColor : _hoverDemolishColor);
+    this.hoverFrame.visible = true;
+  }
+
+  /**
+   * 采样桥专用：在当前岛一处代表性位置落下一块新体素（用于 B3_place 动画采帧）
+   */
+  public triggerDemoPlace(): boolean {
+    const baseEntry = Array.from(this.grid.values()).find((v) => v.y === 1)
+      ?? Array.from(this.grid.values())[0];
+    if (!baseEntry) return false;
+    const yNext = Math.min(6, baseEntry.y + 1);
+    this.applyCaptureEdits([{ op: 'add', quadId: baseEntry.quadId, y: yNext, palette: this.palette }]);
+    return true;
   }
 
   private setLanternMeshesVisible(visible: boolean): void {

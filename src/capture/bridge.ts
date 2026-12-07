@@ -21,6 +21,10 @@ export interface CaptureTelemetry {
 export interface CaptureBridge {
   ready: Promise<void>;
   loadIsland(kind: 'demo' | 'random' | 'gallery', seed?: number): void;
+  loadGalleryFixture(id: string): boolean;
+  setBuildCameraPreset(preset: 'default' | 'low' | 'back' | 'far'): void;
+  setHoverPreview(kind: 'build' | 'remove' | 'none'): void;
+  triggerDemoPlace(): boolean;
   applyEdits(
     edits: Array<{ op: 'add' | 'remove'; quadId: number; y: number; palette?: PaletteId }>,
   ): void;
@@ -39,6 +43,10 @@ export interface CaptureBridge {
 export interface CaptureHost {
   ready?: Promise<void>;
   loadIslandByKind(kind: 'demo' | 'random' | 'gallery', seed?: number): void;
+  loadGalleryFixture?(id: string): boolean;
+  setBuildCameraPreset?(preset: 'default' | 'low' | 'back' | 'far'): void;
+  setHoverPreview?(kind: 'build' | 'remove' | 'none'): void;
+  triggerDemoPlace?(): boolean;
   setViewMode(mode: 'build' | 'tour'): void;
   gotoShot?(id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6', tSec: number): boolean;
   setImagery?(
@@ -71,6 +79,18 @@ export function attachCaptureBridge(host: CaptureHost): () => void {
     ready: host.ready ?? Promise.resolve(),
     loadIsland(kind, seed) {
       host.loadIslandByKind(kind, seed);
+    },
+    loadGalleryFixture(id) {
+      return host.loadGalleryFixture ? host.loadGalleryFixture(id) : false;
+    },
+    setBuildCameraPreset(preset) {
+      host.setBuildCameraPreset?.(preset);
+    },
+    setHoverPreview(kind) {
+      host.setHoverPreview?.(kind);
+    },
+    triggerDemoPlace() {
+      return host.triggerDemoPlace ? host.triggerDemoPlace() : false;
     },
     applyEdits() {
       // M2 骨架重构接入后实现
