@@ -31,6 +31,8 @@ export function evaluateOpenings(
     }
 
     const level = segment.level;
+    // B3：同一面墙上下层窗对齐（按与 level 无关的水平墙位哈希取 70% 开窗密度，docs/05 4.5）
+    const alignedWindowVisible = hashFloat(quadId, 0, seed, 500 + edgeIdx) < 0.7;
 
     // R6：1 层临街
     if (level === 1 && segment.facing === 'street') {
@@ -41,6 +43,7 @@ export function evaluateOpenings(
         segment.opening = 'shopfront';
       } else {
         segment.opening = 'window';
+        segment.windowVisible = alignedWindowVisible;
       }
       continue;
     }
@@ -48,7 +51,12 @@ export function evaluateOpenings(
     // R7：1 层临水
     if (level === 1 && segment.facing === 'water') {
       const r = hashFloat(quadId, level, seed, 300 + edgeIdx);
-      segment.opening = r < 0.25 ? 'backdoor' : 'window';
+      if (r < 0.25) {
+        segment.opening = 'backdoor';
+      } else {
+        segment.opening = 'window';
+        segment.windowVisible = alignedWindowVisible;
+      }
       continue;
     }
 
@@ -83,11 +91,13 @@ export function evaluateOpenings(
       }
 
       segment.opening = 'window';
+      segment.windowVisible = alignedWindowVisible;
       continue;
     }
 
     // 1 层临屋面或临空（极少见）：默认开窗
     segment.opening = 'window';
+    segment.windowVisible = alignedWindowVisible;
   }
 
   return { balconyFeatures };

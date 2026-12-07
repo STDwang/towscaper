@@ -35,6 +35,8 @@ export function evaluateSupports(
 ): Support[] {
   const supports: Support[] = [];
   let nextSupportId = 1;
+  /** 按 (cornerVertexId, level) 去重：同一角点、同一层范围内最多一根吊脚柱（docs/05 4.4） */
+  const seenStiltCorner = new Set<string>();
 
   for (const mass of masses) {
     for (const cell of mass.cells) {
@@ -133,24 +135,38 @@ export function evaluateSupports(
         continue;
       }
 
-      // R14：吊脚柱，垂直落到下方屋面、台基或水面
-      let stiltBottomY = 0;
+      // R14：吊脚柱按格子角点建模（相邻悬空格共用角点柱，同一角点同层只生成一根）
+      // 柱脚落到下方屋面、台基顶面，或落水延伸至水面以下 -0.30（docs/05 4.4）
+      let stiltBottomY = -0.3;
+      let touchesWater = true;
       if (highestBelowBuildingY >= 1) {
         stiltBottomY = levelTopY(highestBelowBuildingY);
+        touchesWater = false;
       } else if (hasPlinthBelow) {
         stiltBottomY = PLINTH_HEIGHT;
+        touchesWater = false;
       }
 
-      supports.push({
-        id: nextSupportId++,
-        massId: mass.id,
-        quadId,
-        level,
-        kind: 'stilt',
-        topPos,
-        bottomPos: { x: quad.center.x, y: stiltBottomY, z: quad.center.z },
-        dir: { x: 0, y: -1, z: 0 },
-      });
+      for (let k = 0; k < 4; k++) {
+        const vid = quad.vertIndices[k];
+        const cornerKey = `${vid}_${level}`;
+        if (seenStiltCorner.has(cornerKey)) continue;
+        seenStiltCorner.add(cornerKey);
+
+        const v = quad.verts[k];
+        supports.push({
+          id: nextSupportId++,
+          massId: mass.id,
+          quadId,
+          level,
+          kind: 'stilt',
+          topPos: { x: v.x, y: topY, z: v.z },
+          bottomPos: { x: v.x, y: stiltBottomY, z: v.z },
+          dir: { x: 0, y: -1, z: 0 },
+          cornerVertexId: vid,
+          touchesWater,
+        });
+      }
     }
   }
 

@@ -643,6 +643,7 @@ export class SkeletonSession {
     let wallSeq = 1;
     let roofSeq = 1;
     let supportSeq = 1;
+    const seenStiltCorner = new Set<string>();
 
     for (let i = 0; i < this.massCaches.length; i++) {
       const mc = this.massCaches[i];
@@ -663,6 +664,11 @@ export class SkeletonSession {
         roofs.push({ ...r, id: roofSeq++, massId: finalMassId });
       }
       for (const s of mc.supports) {
+        if (s.kind === 'stilt' && s.cornerVertexId !== undefined) {
+          const ck = `${s.cornerVertexId}_${s.level}`;
+          if (seenStiltCorner.has(ck)) continue;
+          seenStiltCorner.add(ck);
+        }
         supports.push({ ...s, id: supportSeq++, massId: finalMassId });
       }
       for (const f of mc.roofFeatures) {

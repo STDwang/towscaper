@@ -491,25 +491,32 @@ test('C10 两栋隔一格水二层相连：验证 R13 石拱廊桥 arch_bridge �
   assert.equal(skStreet.supports[0].bottomPos.y, PLINTH_HEIGHT);
 });
 
-test('C11 悬空的孤立体素：验证 R14 吊脚柱 stilt 落到水面或下方台基', () => {
-  // 1) 悬空在水面上方
+test('C11 悬空的孤立体素：验证 R14 吊脚柱按角点建模、不重复且落到水面以下或下方台基', () => {
+  // 1) 悬空在水面上方：4 个角点各生成 1 根去重吊脚柱，柱脚下探至水面以下 -0.3
   const waterStilt: VoxelGrid = new Map();
   setVoxel(REG_GRID, waterStilt, qid(3, 3), 2, 'wood', 1);
   const sk1 = evaluateSkeleton(REG_GRID, waterStilt, TEST_SEED, 12);
-  assert.equal(sk1.supports.length, 1);
-  assert.equal(sk1.supports[0].kind, 'stilt');
-  assert.equal(sk1.supports[0].quadId, qid(3, 3));
-  assert.equal(sk1.supports[0].level, 2);
-  assert.equal(sk1.supports[0].bottomPos.y, 0);
-  assert.equal(sk1.supports[0].dir.y, -1);
+  assert.equal(sk1.supports.length, 4);
+  for (const s of sk1.supports) {
+    assert.equal(s.kind, 'stilt');
+    assert.equal(s.quadId, qid(3, 3));
+    assert.equal(s.level, 2);
+    assert.equal(s.bottomPos.y, -0.3);
+    assert.equal(s.dir.y, -1);
+    assert.equal(typeof s.cornerVertexId, 'number');
+    assert.equal(s.touchesWater, true);
+  }
 
   // 2) 下方存在第 0 层台基时，吊脚柱落到台基顶面
   const plinthStilt: VoxelGrid = new Map(waterStilt);
   setVoxel(REG_GRID, plinthStilt, qid(3, 3), 0, 'wood', 2);
   const sk2 = evaluateSkeleton(REG_GRID, plinthStilt, TEST_SEED, 13);
-  assert.equal(sk2.supports.length, 1);
-  assert.equal(sk2.supports[0].kind, 'stilt');
-  assert.equal(sk2.supports[0].bottomPos.y, PLINTH_HEIGHT);
+  assert.equal(sk2.supports.length, 4);
+  for (const s of sk2.supports) {
+    assert.equal(s.kind, 'stilt');
+    assert.equal(s.bottomPos.y, PLINTH_HEIGHT);
+    assert.equal(s.touchesWater, false);
+  }
 });
 
 test('C12 单格 4 层：验证 R16 阁 Feature(tower) 与顶层攒尖顶 spire', () => {

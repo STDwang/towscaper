@@ -58,6 +58,8 @@ export interface WallSegment {
   underEave: boolean; // 做旧遮罩用：檐下雨痕
   touchesGround: boolean; // 做旧遮罩用：墙根潮湿
   horseHeadTop?: boolean; // R5 分户墙顶部升出马头墙标记
+  /** B3：同面外墙上下层对齐的 70% 开窗可见性（仅 window 有效） */
+  windowVisible?: boolean;
 }
 
 export type RoofEdgeKind = 'eave' | 'gable' | 'abut';
@@ -97,6 +99,10 @@ export interface Support {
   topPos: Vec3;
   bottomPos: Vec3;
   dir: Vec3;
+  /** B3：R14 吊脚柱所在的网格角点顶点索引（相邻悬空格共用角点柱、同层去重） */
+  cornerVertexId?: number;
+  /** B3：落水柱脚标记，供水面着色器画泡沫环 */
+  touchesWater?: boolean;
 }
 
 export interface Feature {

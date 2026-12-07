@@ -678,65 +678,93 @@ function buildWallGeometry(
     }
   }
 
-  // R6 / R7 / R8 外墙开洞构件
+  // R6 / R7 / R8 外墙开洞构件（docs/05 第 4.5 节：固定尺寸、窄墙不开洞、宽墙等分两洞、上下对齐）
   if (wall.opening === 'none') return;
+  if (len < 0.6) return;
 
   const surfX = midX + outward.x * 0.008;
   const surfZ = midZ + outward.z * 0.008;
 
   if (wall.opening === 'window') {
-    const winW = Math.min(len * 0.42, 0.38);
-    const winH = wall.height * 0.36;
-    const winY = baseY + wall.height * 0.56;
-    // 窗洞暗面
-    openingBucket.addOrientedBox(
-      { x: surfX, y: winY, z: surfZ },
-      right,
-      UP,
-      outward,
-      winW * 0.5,
-      winH * 0.5,
-      0.014,
-    );
-    // 简洁木窗框（上下横框 + 左右竖框 + 中棂）
-    const frameT = 0.028;
-    const frameDepth = 0.024;
-    woodBucket.addOrientedBox(
-      { x: surfX + outward.x * 0.01, y: winY + winH * 0.5, z: surfZ + outward.z * 0.01 },
-      right,
-      UP,
-      outward,
-      winW * 0.5 + frameT * 0.5,
-      frameT * 0.5,
-      frameDepth * 0.5,
-    );
-    woodBucket.addOrientedBox(
-      { x: surfX + outward.x * 0.01, y: winY - winH * 0.5, z: surfZ + outward.z * 0.01 },
-      right,
-      UP,
-      outward,
-      winW * 0.5 + frameT * 0.5,
-      frameT * 0.5,
-      frameDepth * 0.5,
-    );
-    for (const s of [-1, 0, 1]) {
-      woodBucket.addOrientedBox(
-        {
-          x: surfX + outward.x * 0.01 + right.x * s * (winW * 0.5),
-          y: winY,
-          z: surfZ + outward.z * 0.01 + right.z * s * (winW * 0.5),
-        },
+    // 70% 开窗密度且同一面墙上下层对齐
+    if (wall.windowVisible === false) return;
+
+    const winW = 0.26;
+    const winH = 0.34;
+    const sillH = 0.3;
+    const winY = baseY + sillH + winH * 0.5;
+    // 长度 0.6..1.4 开 1 个居中；> 1.4 等分 2 个；中心离端点 >= 0.22
+    const offsets = len > 1.4 ? [-len * 0.22, len * 0.22] : [0];
+    const frameT = 0.024;
+    const frameDepth = 0.026; // 相对墙面凸出约 0.015
+
+    for (const off of offsets) {
+      if (len * 0.5 - Math.abs(off) < 0.22) continue;
+      const cx = surfX + right.x * off;
+      const cz = surfZ + right.z * off;
+
+      // 深青色玻璃暗面
+      openingBucket.addOrientedBox(
+        { x: cx, y: winY, z: cz },
         right,
         UP,
         outward,
-        frameT * 0.4,
+        winW * 0.5,
         winH * 0.5,
+        0.014,
+      );
+      // 四周窗框 + 十字窗棂（竖中棂 + 横中棂）
+      const fx = cx + outward.x * 0.012;
+      const fz = cz + outward.z * 0.012;
+      woodBucket.addOrientedBox(
+        { x: fx, y: winY + winH * 0.5, z: fz },
+        right,
+        UP,
+        outward,
+        winW * 0.5 + frameT * 0.5,
+        frameT * 0.5,
         frameDepth * 0.5,
       );
+      woodBucket.addOrientedBox(
+        { x: fx, y: winY - winH * 0.5, z: fz },
+        right,
+        UP,
+        outward,
+        winW * 0.5 + frameT * 0.5,
+        frameT * 0.5,
+        frameDepth * 0.5,
+      );
+      // 横中棂
+      woodBucket.addOrientedBox(
+        { x: fx, y: winY, z: fz },
+        right,
+        UP,
+        outward,
+        winW * 0.5,
+        frameT * 0.34,
+        frameDepth * 0.45,
+      );
+      // 左右竖框 + 竖中棂
+      for (const s of [-1, 0, 1]) {
+        woodBucket.addOrientedBox(
+          {
+            x: fx + right.x * s * (winW * 0.5),
+            y: winY,
+            z: fz + right.z * s * (winW * 0.5),
+          },
+          right,
+          UP,
+          outward,
+          s === 0 ? frameT * 0.34 : frameT * 0.45,
+          winH * 0.5,
+          frameDepth * 0.5,
+        );
+      }
     }
   } else if (wall.opening === 'door' || wall.opening === 'backdoor') {
-    const doorW = Math.min(len * 0.4, 0.36);
-    const doorH = wall.height * 0.64;
+    // 门固定尺寸：宽 0.30、高 0.58，居中，带门框与门下踏步
+    const doorW = 0.3;
+    const doorH = 0.58;
     const doorY = baseY + doorH * 0.5;
     openingBucket.addOrientedBox(
       { x: surfX, y: doorY, z: surfZ },
@@ -753,7 +781,7 @@ function buildWallGeometry(
       right,
       UP,
       outward,
-      doorW * 0.5 + 0.03,
+      doorW * 0.5 + 0.028,
       0.024,
       0.026,
     );
@@ -772,23 +800,22 @@ function buildWallGeometry(
         0.026,
       );
     }
-    // 临水后门加 2 级小石阶
-    if (wall.opening === 'backdoor') {
-      for (let st = 0; st < 2; st++) {
-        stoneBucket.addOrientedBox(
-          {
-            x: midX + outward.x * (0.08 + st * 0.1),
-            y: baseY - 0.04 - st * 0.07,
-            z: midZ + outward.z * (0.08 + st * 0.1),
-          },
-          right,
-          UP,
-          outward,
-          doorW * 0.6,
-          0.035,
-          0.055,
-        );
-      }
+    // 临水后门 2 级小石阶；普通门下 1 级踏步（docs/05 4.5）
+    const stepCount = wall.opening === 'backdoor' ? 2 : 1;
+    for (let st = 0; st < stepCount; st++) {
+      stoneBucket.addOrientedBox(
+        {
+          x: midX + outward.x * (0.07 + st * 0.09),
+          y: baseY - 0.03 - st * 0.065,
+          z: midZ + outward.z * (0.07 + st * 0.09),
+        },
+        right,
+        UP,
+        outward,
+        doorW * 0.62,
+        0.032,
+        0.052,
+      );
     }
   } else if (wall.opening === 'shopfront') {
     const shopW = Math.min(len * 0.72, 0.68);
@@ -1182,11 +1209,12 @@ function buildSupportGeometry(
   sup: Support,
   woodBucket: GeometryBucket,
   stoneBucket: GeometryBucket,
+  waterAccentBucket: GeometryBucket,
 ): void {
   const { topPos, bottomPos, dir } = sup;
 
   if (sup.kind === 'corbel') {
-    // R12 挑楼斜撑：对称双斜梁支撑挑楼底板
+    // R12 挑楼斜撑：对称双 45 度斜梁撑在主体墙上 + 底板托梁
     const side: Vec3 = { x: -dir.z, y: 0, z: dir.x };
     for (const s of [-0.26, 0.26]) {
       const start: Vec3 = {
@@ -1212,34 +1240,29 @@ function buildSupportGeometry(
       0.42,
     );
   } else if (sup.kind === 'stilt') {
-    // R14 吊脚柱：4 根垂落木柱 + 中段横拉枋
-    const offsets: Array<[number, number]> = [
-      [-0.32, -0.32],
-      [0.32, -0.32],
-      [0.32, 0.32],
-      [-0.32, 0.32],
-    ];
-    const dropDepth = bottomPos.y <= 0.01 ? -0.2 : bottomPos.y;
-    for (const [ox, oz] of offsets) {
-      woodBucket.addBeam(
-        { x: topPos.x + ox, y: dropDepth, z: topPos.z + oz },
-        { x: topPos.x + ox, y: topPos.y + 0.02, z: topPos.z + oz },
-        0.062,
-      );
+    // R14 吊脚角点柱（docs/05 4.4）：每条 Support 为单根角点木柱，截面 0.07，落水柱脚下探至 -0.30
+    const dropDepth = sup.touchesWater ? Math.min(-0.3, bottomPos.y) : bottomPos.y;
+    woodBucket.addBeam(
+      { x: topPos.x, y: dropDepth, z: topPos.z },
+      { x: topPos.x, y: topPos.y + 0.02, z: topPos.z },
+      0.07,
+    );
+    // 落水柱脚水面处一圈小泡沫/涟漪标记环
+    if (sup.touchesWater) {
+      const r = 0.085;
+      const yRing = 0.016;
+      const pts: Vec3[] = [
+        { x: topPos.x - r, y: yRing, z: topPos.z - r },
+        { x: topPos.x + r, y: yRing, z: topPos.z - r },
+        { x: topPos.x + r, y: yRing, z: topPos.z + r },
+        { x: topPos.x - r, y: yRing, z: topPos.z + r },
+      ];
+      for (let i = 0; i < 4; i++) {
+        waterAccentBucket.addBeam(pts[i], pts[(i + 1) % 4], 0.018);
+      }
     }
-    const midY = (topPos.y + Math.max(0.12, bottomPos.y)) * 0.5;
-    woodBucket.addBeam(
-      { x: topPos.x - 0.32, y: midY, z: topPos.z - 0.32 },
-      { x: topPos.x + 0.32, y: midY, z: topPos.z - 0.32 },
-      0.04,
-    );
-    woodBucket.addBeam(
-      { x: topPos.x - 0.32, y: midY, z: topPos.z + 0.32 },
-      { x: topPos.x + 0.32, y: midY, z: topPos.z + 0.32 },
-      0.04,
-    );
   } else {
-    // R13 石拱廊桥 (arch_bridge) 与过街楼 (street_arch)
+    // R13 石拱廊桥 (arch_bridge) 与过街楼 (street_arch)：拱券厚 0.12，拱脚落台基或水下 -0.30
     const spanDir = dir;
     const widthDir: Vec3 = { x: -spanDir.z, y: 0, z: spanDir.x };
     const halfSpan = 0.5;
@@ -1259,7 +1282,7 @@ function buildSupportGeometry(
     );
 
     // 两侧桥墩脚
-    const pierBottom = sup.kind === 'arch_bridge' ? -0.2 : bottomPos.y;
+    const pierBottom = sup.kind === 'arch_bridge' ? -0.3 : bottomPos.y;
     const pierTop = bottomPos.y + archRise * 0.45;
     const pierH = Math.max(0.12, pierTop - pierBottom);
     for (const s of [-1, 1]) {
@@ -1278,7 +1301,7 @@ function buildSupportGeometry(
       );
     }
 
-    // 半圆石拱券（6 段拱石）
+    // 半圆石拱券（6 段拱石，拱券厚 0.12 -> 半厚 0.06）
     for (let i = 0; i < segments; i++) {
       const a0 = (i / segments) * Math.PI;
       const a1 = ((i + 1) / segments) * Math.PI;
@@ -1299,9 +1322,43 @@ function buildSupportGeometry(
         normal,
         widthDir,
         (Math.PI * rSpan) / (segments * 1.85),
-        0.055,
+        0.06,
         halfWidth * 0.96,
       );
+    }
+  }
+}
+
+/**
+ * B3 吊脚柱间联系（docs/05 4.4）：
+ * 相邻两根同层吊脚柱（水平间距 0.45..1.45）在柱高 1/3 与 2/3 处各加一根横枋；
+ * 柱高超过 2 层（> 1.6）时追加一组 X 形交叉斜撑。
+ */
+function buildStiltBracingGeometry(stilts: Support[], woodBucket: GeometryBucket): void {
+  if (stilts.length < 2) return;
+  for (let i = 0; i < stilts.length; i++) {
+    const a = stilts[i];
+    for (let j = i + 1; j < stilts.length; j++) {
+      const b = stilts[j];
+      if (a.level !== b.level) continue;
+      const dist = Math.hypot(b.topPos.x - a.topPos.x, b.topPos.z - a.topPos.z);
+      if (dist < 0.45 || dist > 1.45) continue;
+
+      const topY = Math.min(a.topPos.y, b.topPos.y);
+      const botY = Math.max(0.06, Math.max(a.bottomPos.y, b.bottomPos.y));
+      const spanH = topY - botY;
+      if (spanH < 0.35) continue;
+
+      const y1 = botY + spanH / 3;
+      const y2 = botY + (spanH * 2) / 3;
+      woodBucket.addBeam({ x: a.topPos.x, y: y1, z: a.topPos.z }, { x: b.topPos.x, y: y1, z: b.topPos.z }, 0.042);
+      woodBucket.addBeam({ x: a.topPos.x, y: y2, z: a.topPos.z }, { x: b.topPos.x, y: y2, z: b.topPos.z }, 0.042);
+
+      // 高度超过 2 层（> 1.6）时加一组 X 形交叉斜撑
+      if (spanH > 1.6) {
+        woodBucket.addBeam({ x: a.topPos.x, y: y1, z: a.topPos.z }, { x: b.topPos.x, y: y2, z: b.topPos.z }, 0.036);
+        woodBucket.addBeam({ x: b.topPos.x, y: y1, z: b.topPos.z }, { x: a.topPos.x, y: y2, z: a.topPos.z }, 0.036);
+      }
     }
   }
 }
@@ -1464,10 +1521,13 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
     buildRoofGeometry(roof, buckets.roof);
   }
 
-  // 4. 挑楼斜撑、吊脚柱、石拱廊桥与过街楼
+  // 4. 挑楼斜撑、吊脚角点柱（含柱间横枋/交叉斜撑）、石拱廊桥与过街楼
+  const stilts: Support[] = [];
   for (const sup of skeleton.supports) {
-    buildSupportGeometry(sup, buckets.wood, buckets.plinth);
+    buildSupportGeometry(sup, buckets.wood, buckets.plinth, buckets.water_accent);
+    if (sup.kind === 'stilt') stilts.push(sup);
   }
+  buildStiltBracingGeometry(stilts, buckets.wood);
 
   // 5. 亭、阁、池、天井院特征补强
   for (const feature of skeleton.features) {
