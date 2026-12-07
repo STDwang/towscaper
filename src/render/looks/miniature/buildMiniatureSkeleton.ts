@@ -434,21 +434,6 @@ function buildPlinthGeometry(
         0.025,
         capDepth * 0.5,
       );
-    } else {
-      // 被房屋占据的台基格：不加铺地与压顶，墙根加一圈勒脚（高 0.09、外凸 0.015）
-      stoneBucket.addOrientedBox(
-        {
-          x: midX + outward.x * 0.0075,
-          y: plinth.height + 0.045,
-          z: midZ + outward.z * 0.0075,
-        },
-        right,
-        UP,
-        outward,
-        len * 0.5,
-        0.045,
-        0.015,
-      );
     }
 
     // 3. R2 河埠头：宽为边长 60% 居中，从台基顶面逐级下探至水面以下 -0.10
@@ -554,6 +539,7 @@ function buildWallGeometry(
   woodBucket: GeometryBucket,
   openingBucket: GeometryBucket,
   stoneBucket: GeometryBucket,
+  waterAccentBucket: GeometryBucket,
   levelRoofs: RoofPatch[],
 ): void {
   const dx = wall.b.x - wall.a.x;
@@ -584,6 +570,117 @@ function buildWallGeometry(
     wall.height * 0.5,
     wallThick * 0.5,
   );
+
+  // J2 W 组墙面水平缝（docs/06 第 4.4 节）：exterior 与 gable（外露山墙）均生成底部 W2/W3/W4/W8，确保腰檐/木枋/勒脚 360° 闭合
+  if (wall.kind === 'exterior' || wall.kind === 'gable') {
+    if (wall.wBottom === 'W2') {
+      // W2 腰檐：异套色齐平叠层之间出一圈深 0.16 的短坡腰檐，两端微延闭合转角
+      const depth = 0.16;
+      const ext = 0.14;
+      const eaveThick = 0.038;
+      const axIn = wall.a.x - right.x * ext;
+      const azIn = wall.a.z - right.z * ext;
+      const bxIn = wall.b.x + right.x * ext;
+      const bzIn = wall.b.z + right.z * ext;
+
+      const axOut = axIn + outward.x * depth;
+      const azOut = azIn + outward.z * depth;
+      const bxOut = bxIn + outward.x * depth;
+      const bzOut = bzIn + outward.z * depth;
+
+      const yIn = baseY + 0.045;
+      const yOut = baseY - 0.035;
+      const pAIn: Vec3 = { x: axIn, y: yIn, z: azIn };
+      const pBIn: Vec3 = { x: bxIn, y: yIn, z: bzIn };
+      const pAOut: Vec3 = { x: axOut, y: yOut, z: azOut };
+      const pBOut: Vec3 = { x: bxOut, y: yOut, z: bzOut };
+      const pAOutLow: Vec3 = { x: axOut, y: yOut - eaveThick, z: azOut };
+      const pBOutLow: Vec3 = { x: bxOut, y: yOut - eaveThick, z: bzOut };
+      const pAInLow: Vec3 = { x: axIn, y: yIn - eaveThick, z: azIn };
+      const pBInLow: Vec3 = { x: bxIn, y: yIn - eaveThick, z: bzIn };
+
+      addUpwardTri(roofBucket, pAIn, pAOut, pBOut);
+      addUpwardTri(roofBucket, pAIn, pBOut, pBIn);
+      roofBucket.addQuad(pAOutLow, pBOutLow, pBOut, pAOut, outward);
+      addDownwardTri(roofBucket, pAInLow, pBOutLow, pAOutLow);
+      addDownwardTri(roofBucket, pAInLow, pBInLow, pBOutLow);
+    } else if (wall.wBottom === 'W3') {
+      // W3 悬挑木枋：底部一圈栗色木枋，高 0.07、外凸 0.02
+      woodBucket.addOrientedBox(
+        {
+          x: midX + outward.x * 0.01,
+          y: baseY + 0.035,
+          z: midZ + outward.z * 0.01,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5 + 0.02,
+        0.035,
+        0.02,
+      );
+    } else if (wall.wBottom === 'W4') {
+      // W4 台基勒脚：青灰色，高 0.09、外凸 0.015
+      stoneBucket.addOrientedBox(
+        {
+          x: midX + outward.x * 0.0075,
+          y: baseY + 0.045,
+          z: midZ + outward.z * 0.0075,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5 + 0.015,
+        0.045,
+        0.015,
+      );
+    } else if (wall.wBottom === 'W8') {
+      // W8 临水一层加高勒脚：高 0.14、外凸 0.018，底部水线处加深
+      stoneBucket.addOrientedBox(
+        {
+          x: midX + outward.x * 0.009,
+          y: baseY + 0.07,
+          z: midZ + outward.z * 0.009,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5 + 0.018,
+        0.07,
+        0.018,
+      );
+      waterAccentBucket.addOrientedBox(
+        {
+          x: midX + outward.x * 0.012,
+          y: baseY + 0.022,
+          z: midZ + outward.z * 0.012,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5 + 0.018,
+        0.022,
+        0.014,
+      );
+    }
+
+    if (wall.kind === 'exterior' && wall.wTop === 'W6') {
+      // W6 檐下枋线：仅沿檐口外墙顶边，高 0.032、外凸 0.014，两端与墙端齐平防穿出山墙角
+      woodBucket.addOrientedBox(
+        {
+          x: midX + outward.x * 0.007,
+          y: baseY + wall.height - 0.016,
+          z: midZ + outward.z * 0.007,
+        },
+        right,
+        UP,
+        outward,
+        len * 0.5,
+        0.016,
+        0.014,
+      );
+    }
+  }
 
   // R10 山墙：严格对归属屋面片的 roofHeightAt 采样 7 点封顶（docs/05 第 4.2 节，杜绝墙尖穿屋面）
   if (wall.kind === 'gable' && levelRoofs.length > 0) {
@@ -1676,6 +1773,7 @@ export function buildMiniatureLook(skeleton: Skeleton): MiniatureLookHandle {
       buckets.wood,
       buckets.opening,
       buckets.plinth,
+      buckets.water_accent,
       levelRoofs,
     );
   }

@@ -573,8 +573,17 @@ export function evaluateRoofs(
           ];
         }
 
-        // R10：屋面片的短边外墙标记为 gable 山墙（P4 平顶露台不标山墙，分户墙 party 按 R5 保留）
-        if (pClass !== 'P4' && (kind === 'gable' || kind === 'lean_to') && ridgeDir !== null) {
+        // R10：屋面片的短边外墙标记为 gable 山墙（P4 平顶露台不标山墙，改标外墙顶缝 W7；分户墙 party 按 R5 保留）
+        if (pClass === 'P4') {
+          for (const qid of patchCells) {
+            for (let ei = 0; ei < 4; ei++) {
+              const rec = wallRecordByKey.get(wallEdgeKey(qid, level, ei));
+              if (rec && rec.segment.kind === 'exterior') {
+                rec.segment.wTop = 'W7';
+              }
+            }
+          }
+        } else if ((kind === 'gable' || kind === 'lean_to') && ridgeDir !== null) {
           for (const qid of patchCells) {
             for (let ei = 0; ei < 4; ei++) {
               const rec = wallRecordByKey.get(wallEdgeKey(qid, level, ei));

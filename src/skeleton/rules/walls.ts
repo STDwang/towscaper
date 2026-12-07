@@ -2,7 +2,7 @@ import { coordKey, type VoxelGrid } from '../../game/gridLogic';
 import { quadEdgeOutwardNormal } from '../../game/quadGrid';
 import type { IrregularQuadGrid } from '../../game/types';
 import { LAYER_HEIGHT, levelBottomY } from '../constants';
-import type { Mass, Vec3, WallSegment } from '../types';
+import type { Mass, Vec3, WallSegment, WallWClass } from '../types';
 
 export interface WallRecord {
   segment: WallSegment;
@@ -132,8 +132,42 @@ export function evaluateWalls(
           continue;
         }
 
-        // R4：同层邻格为空 -> 外墙段
+        // R4：同层邻格为空 -> 外墙段，并按 docs/06 第 4.4 节分类 wBottom / wTop (W1–W8)
         const facing = classifyExteriorFacing(voxels, quadId, neighborId, level);
+
+        let wBottom: WallWClass;
+        const belowVoxel = voxels.get(coordKey(quadId, level - 1));
+        if (!belowVoxel) {
+          // W3：本格悬挑（下方为空）
+          wBottom = 'W3';
+        } else if (level === 1 && hasGroundBelow) {
+          // W8：一层临水加高勒脚；W4：一层坐落台基勒脚
+          wBottom = facing === 'water' ? 'W8' : 'W4';
+        } else {
+          // level >= 2 且下方有楼层
+          const nbrBelowHasHouse =
+            neighborId !== null && voxels.has(coordKey(neighborId, level - 1));
+          if (nbrBelowHasHouse) {
+            // W5：墙脚落在邻格更低屋面上（由对面 T3 处理）
+            wBottom = 'W5';
+          } else if (belowVoxel.palette !== mass.palette) {
+            // W2：异套色齐平叠层 -> 闭合腰檐
+            wBottom = 'W2';
+          } else {
+            // W1：同体块齐平连续
+            wBottom = 'W1';
+          }
+        }
+
+        let wTop: WallWClass;
+        const aboveVoxel = voxels.get(coordKey(quadId, level + 1));
+        if (aboveVoxel) {
+          wTop = aboveVoxel.palette !== mass.palette ? 'W2' : 'W1';
+        } else {
+          // 上方为空：默认 W6（屋面出檐枋线）；若为 P4 露台则在 evaluateRoofs 中改标为 W7
+          wTop = 'W6';
+        }
+
         const segment: WallSegment = {
           id: nextWallId++,
           massId: mass.id,
@@ -147,6 +181,8 @@ export function evaluateWalls(
           opening: 'none',
           underEave: !hasAbove,
           touchesGround: hasGroundBelow,
+          wTop,
+          wBottom,
         };
 
         const rec: WallRecord = { segment, quadId, edgeIdx, neighborId };

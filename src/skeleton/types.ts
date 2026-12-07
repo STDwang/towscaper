@@ -44,6 +44,9 @@ export interface Plinth {
   }>;
 }
 
+/** docs/06 第 4.4 节：W 组墙面水平缝分类 */
+export type WallWClass = 'W1' | 'W2' | 'W3' | 'W4' | 'W5' | 'W6' | 'W7' | 'W8';
+
 export interface WallSegment {
   id: number;
   massId: number;
@@ -60,6 +63,10 @@ export interface WallSegment {
   horseHeadTop?: boolean; // R5 分户墙顶部升出马头墙标记
   /** B3：同面外墙上下层对齐的 70% 开窗可见性（仅 window 有效） */
   windowVisible?: boolean;
+  /** J2：外墙顶部水平缝分类 W1–W8 */
+  wTop?: WallWClass;
+  /** J2：外墙底部水平缝分类 W1–W8 */
+  wBottom?: WallWClass;
 }
 
 export type RoofEdgeKind = 'eave' | 'gable' | 'abut';
