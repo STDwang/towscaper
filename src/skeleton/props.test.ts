@@ -63,7 +63,7 @@ test('[B8] 生活细节全部进入现有合并网格，不增加绘制批次（
   const grid = createV2Grid(V2_DEFAULT_SEED);
   const demo = createV2DemoIsland(grid);
   const skel = evaluateSkeleton(grid, demo, V2_DEFAULT_SEED, 1);
-  const look = buildMiniatureLook(skel);
+  const look = buildMiniatureLook(skel, grid);
   let drawCalls = 0;
   look.group.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) drawCalls++;

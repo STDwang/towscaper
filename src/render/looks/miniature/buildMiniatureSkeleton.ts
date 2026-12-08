@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   PALETTE_CATALOG,
   normalizePaletteId,
+  type IrregularQuadGrid,
   type PaletteId,
 } from '../../../game/types';
 import { LAYER_HEIGHT, PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
@@ -2049,36 +2050,149 @@ function buildSupportGeometry(
   }
 }
 
+interface StiltColumn {
+  massId: number;
+  vertexId: number;
+  x: number;
+  z: number;
+  bottomY: number;
+  topY: number;
+  levels: Set<number>;
+  touchesWater: boolean;
+}
+
+const STILT_BRACE_CELL_INTERVAL = 3;
+
 /**
- * B3 吊脚柱间联系（docs/05 4.4）：
- * 相邻两根同层吊脚柱（水平间距 0.45..1.45）在柱高 1/3 与 2/3 处各加一根横枋；
- * 柱高超过 2 层（> 1.6）时追加一组 X 形交叉斜撑。
+ * Merge shared corner piles, tie them to floor girders, and brace only exposed bays.
  */
-function buildStiltBracingGeometry(stilts: Support[], woodBucket: GeometryBucket): void {
-  if (stilts.length < 2) return;
-  for (let i = 0; i < stilts.length; i++) {
-    const a = stilts[i];
-    for (let j = i + 1; j < stilts.length; j++) {
-      const b = stilts[j];
-      if (a.level !== b.level) continue;
-      const dist = Math.hypot(b.topPos.x - a.topPos.x, b.topPos.z - a.topPos.z);
-      if (dist < 0.45 || dist > 1.45) continue;
+function buildStiltStructure(
+  stilts: Support[],
+  skeleton: Skeleton,
+  grid: IrregularQuadGrid,
+  woodBucket: GeometryBucket,
+  waterAccentBucket: GeometryBucket,
+): void {
+  const columns = new Map<string, StiltColumn>();
+  const supportedCells = new Map<string, Support>();
 
-      const topY = Math.min(a.topPos.y, b.topPos.y);
-      const botY = Math.max(0.06, Math.max(a.bottomPos.y, b.bottomPos.y));
-      const spanH = topY - botY;
-      if (spanH < 0.35) continue;
+  for (const support of stilts) {
+    if (support.cornerVertexId === undefined) continue;
+    const key = `${support.massId}:${support.cornerVertexId}`;
+    const column = columns.get(key);
+    if (column) {
+      column.bottomY = Math.min(column.bottomY, support.bottomPos.y);
+      column.topY = Math.max(column.topY, support.topPos.y);
+      column.levels.add(support.level);
+      column.touchesWater ||= !!support.touchesWater;
+    } else {
+      columns.set(key, {
+        massId: support.massId,
+        vertexId: support.cornerVertexId,
+        x: support.topPos.x,
+        z: support.topPos.z,
+        bottomY: support.bottomPos.y,
+        topY: support.topPos.y,
+        levels: new Set([support.level]),
+        touchesWater: !!support.touchesWater,
+      });
+    }
+    supportedCells.set(`${support.massId}:${support.level}:${support.quadId}`, support);
+  }
 
-      const y1 = botY + spanH / 3;
-      const y2 = botY + (spanH * 2) / 3;
-      woodBucket.addBeam({ x: a.topPos.x, y: y1, z: a.topPos.z }, { x: b.topPos.x, y: y1, z: b.topPos.z }, 0.042);
-      woodBucket.addBeam({ x: a.topPos.x, y: y2, z: a.topPos.z }, { x: b.topPos.x, y: y2, z: b.topPos.z }, 0.042);
+  const columnAt = (massId: number, vertexId: number) => columns.get(`${massId}:${vertexId}`);
+  for (const column of columns.values()) {
+    woodBucket.addBeam(
+      { x: column.x, y: column.bottomY, z: column.z },
+      { x: column.x, y: column.topY + 0.025, z: column.z },
+      0.095,
+    );
+    if (!column.touchesWater) continue;
 
-      // 高度超过 2 层（> 1.6）时加一组 X 形交叉斜撑
-      if (spanH > 1.6) {
-        woodBucket.addBeam({ x: a.topPos.x, y: y1, z: a.topPos.z }, { x: b.topPos.x, y: y2, z: b.topPos.z }, 0.036);
-        woodBucket.addBeam({ x: b.topPos.x, y: y1, z: b.topPos.z }, { x: a.topPos.x, y: y2, z: a.topPos.z }, 0.036);
+    const radius = 0.085;
+    const y = 0.016;
+    const points: Vec3[] = [
+      { x: column.x - radius, y, z: column.z - radius },
+      { x: column.x + radius, y, z: column.z - radius },
+      { x: column.x + radius, y, z: column.z + radius },
+      { x: column.x - radius, y, z: column.z + radius },
+    ];
+    for (let i = 0; i < points.length; i++) {
+      waterAccentBucket.addBeam(points[i], points[(i + 1) % points.length], 0.018);
+    }
+  }
+
+  const girderKeys = new Set<string>();
+  const braceKeys = new Set<string>();
+  const levelCellsByMass = new Map<number, Map<number, Set<number>>>();
+  for (const mass of skeleton.masses) {
+    const cellsByLevel = new Map<number, Set<number>>();
+    for (const cell of mass.cells) {
+      let levelCells = cellsByLevel.get(cell.y);
+      if (!levelCells) {
+        levelCells = new Set();
+        cellsByLevel.set(cell.y, levelCells);
       }
+      levelCells.add(cell.quadId);
+    }
+    levelCellsByMass.set(mass.id, cellsByLevel);
+  }
+
+  for (const support of supportedCells.values()) {
+    const quad = grid.quads[support.quadId];
+    const levelCells = levelCellsByMass.get(support.massId)?.get(support.level);
+    if (!quad || !levelCells) continue;
+
+    for (let edgeIdx = 0; edgeIdx < 4; edgeIdx++) {
+      const aId = quad.vertIndices[edgeIdx];
+      const bId = quad.vertIndices[(edgeIdx + 1) % 4];
+      const a = columnAt(support.massId, aId);
+      const b = columnAt(support.massId, bId);
+      if (!a || !b || !a.levels.has(support.level) || !b.levels.has(support.level)) continue;
+
+      const lowId = Math.min(aId, bId);
+      const highId = Math.max(aId, bId);
+      const edgeKey = `${support.massId}:${support.level}:${lowId}:${highId}`;
+      const topY = support.topPos.y - 0.035;
+      const bottomY = Math.max(a.bottomY, b.bottomY, 0.06);
+      const span = topY - bottomY;
+      if (span < 0.25) continue;
+
+      if (!girderKeys.has(edgeKey)) {
+        girderKeys.add(edgeKey);
+        woodBucket.addBeam(
+          { x: a.x, y: topY, z: a.z },
+          { x: b.x, y: topY, z: b.z },
+          0.095,
+        );
+        const tieY = bottomY + span * 0.55;
+        woodBucket.addBeam(
+          { x: a.x, y: tieY, z: a.z },
+          { x: b.x, y: tieY, z: b.z },
+          0.055,
+        );
+      }
+
+      const neighborId = quad.edges[edgeIdx].neighborId;
+      if (neighborId !== null && levelCells.has(neighborId)) continue;
+      if (
+        span < 1.6 ||
+        braceKeys.has(edgeKey) ||
+        support.quadId % STILT_BRACE_CELL_INTERVAL !== 0
+      ) continue;
+      braceKeys.add(edgeKey);
+      const lowY = bottomY + span * 0.28;
+      const highY = topY - span * 0.08;
+      woodBucket.addBeam(
+        { x: a.x, y: lowY, z: a.z },
+        { x: b.x, y: highY, z: b.z },
+        0.045,
+      );
+      woodBucket.addBeam(
+        { x: b.x, y: lowY, z: b.z },
+        { x: a.x, y: highY, z: a.z },
+        0.045,
+      );
     }
   }
 }
@@ -2169,6 +2283,7 @@ function buildFeatureGeometry(
  */
 export function buildMiniatureLook(
   skeleton: Skeleton,
+  grid: IrregularQuadGrid,
   cellAnims?: ReadonlyMap<string, CellAnimEntry>,
   seed = 20260417,
 ): MiniatureLookHandle {
@@ -2340,12 +2455,15 @@ export function buildMiniatureLook(
   for (const sup of skeleton.supports) {
     setAllAnim(hasAnims ? cellAnims!.get(`${sup.quadId},${sup.level}`) : undefined);
     buckets.wood.setHexColor('#514238');
-    buildSupportGeometry(sup, buckets.wood, buckets.plinth, buckets.water_accent);
-    if (sup.kind === 'stilt') stilts.push(sup);
+    if (sup.kind === 'stilt') {
+      stilts.push(sup);
+    } else {
+      buildSupportGeometry(sup, buckets.wood, buckets.plinth, buckets.water_accent);
+    }
   }
   setAllAnim(undefined);
   buckets.wood.setHexColor('#5C4638');
-  buildStiltBracingGeometry(stilts, buckets.wood);
+  buildStiltStructure(stilts, skeleton, grid, buckets.wood, buckets.water_accent);
 
   // 5. 亭、阁、池、天井院特征补强
   for (const feature of skeleton.features) {

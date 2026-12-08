@@ -77,6 +77,7 @@ import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import {
   CAMERA_LIMITS,
   CameraResetAnimator,
+  clampPanTargetHeight,
   computeIslandBounds,
   computeResetCameraPose,
   type IslandBounds,
@@ -408,7 +409,7 @@ export class JiangnanEngine {
     this.controls.minDistance = CAMERA_LIMITS.minDistance;
     this.controls.maxDistance = CAMERA_LIMITS.maxDistance;
     this.controls.enablePan = true;
-    this.controls.screenSpacePanning = false;
+    this.controls.screenSpacePanning = true;
     this.controls.zoomToCursor = true;
     this.controls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
@@ -1305,7 +1306,7 @@ export class JiangnanEngine {
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
     this.rebuildSparrowPerches(skeleton);
     this.pruneCellAnims();
-    this.miniatureLook = buildMiniatureLook(skeleton, this.cellAnims, this.islandSeed);
+    this.miniatureLook = buildMiniatureLook(skeleton, this.quadGrid, this.cellAnims, this.islandSeed);
     this.worldGroup.add(this.miniatureLook.group);
 
     // 3. 为每个体素保留透明点击代理网格供精准射线拾取（支持 y = 0..6）
@@ -2026,6 +2027,7 @@ export class JiangnanEngine {
       this.camera.lookAt(this.controls.target);
     } else {
       this.controls.update();
+      clampPanTargetHeight(this.controls.target, this.camera.position, this.islandBounds);
     }
     this.keyLight.target.position.set(
       this.controls.target.x,

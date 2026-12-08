@@ -3,13 +3,13 @@ import type { VoxelGrid } from '../game/gridLogic';
 import type { IrregularQuadGrid } from '../game/types';
 import { levelTopY } from '../skeleton/constants';
 
-/** B7 相机硬参数（严格对齐 docs/05 第 6.3 节） */
+/** B7 相机硬参数 */
 export const CAMERA_LIMITS = {
-  /** 俯仰角范围：18° 到 72°（对应 OrbitControls polarAngle 18°..72°） */
-  minElevationDeg: 18,
-  maxElevationDeg: 72,
+  /** OrbitControls 极角：18° 到 88°，可贴近海平面平视但不会钻入水下 */
+  minPolarDeg: 18,
+  maxPolarDeg: 88,
   minPolarRad: THREE.MathUtils.degToRad(18),
-  maxPolarRad: THREE.MathUtils.degToRad(72),
+  maxPolarRad: THREE.MathUtils.degToRad(88),
   /** 缩放距离范围：1.6 到 120，适配宽广搭建画布 */
   minDistance: 1.6,
   maxDistance: 120,
@@ -131,8 +131,21 @@ export function clampPanTarget(
   return true;
 }
 
+export function clampPanTargetHeight(
+  target: THREE.Vector3,
+  cameraPosition: THREE.Vector3,
+  bounds: IslandBounds,
+): boolean {
+  const clampedY = THREE.MathUtils.clamp(target.y, 0.2, Math.max(2.0, bounds.maxY + 1.2));
+  const dy = clampedY - target.y;
+  if (Math.abs(dy) < 1e-6) return false;
+  target.y = clampedY;
+  cameraPosition.y += dy;
+  return true;
+}
+
 /**
- * 强校验并钳制相机相对 target 的球坐标（距离 [6, 40]、俯仰极角 [18°, 72°]）。
+ * 强校验并钳制相机相对 target 的球坐标（距离 [1.6, 120]、俯仰极角 [18°, 88°]）。
  */
 export function clampCameraSpherical(
   cameraPosition: THREE.Vector3,

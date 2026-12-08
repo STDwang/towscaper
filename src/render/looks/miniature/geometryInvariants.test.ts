@@ -77,7 +77,7 @@ test('[05-7.1] 台基实心：每个未被房屋占据的台基格顶面中心�
     const openPlinths = c.skeleton.plinths.filter((p) => !occupiedQuads.has(p.quadId));
     if (openPlinths.length === 0) continue;
 
-    const built = buildMiniatureLook(c.skeleton);
+    const built = buildMiniatureLook(c.skeleton, c.grid);
     const meshes = collectMeshes(built.group);
     const plinthMesh = meshes.find((m) => m.name.toLowerCase().includes('plinth') || m.name.toLowerCase().includes('stone'));
     const candidateMeshes = plinthMesh ? [plinthMesh] : meshes;
@@ -130,7 +130,7 @@ test('[05-7.1] 屋面水密与无退化三角形：屋面网格无面积 < 1e-6 
 
   for (const mc of CASES) {
     if (mc.skeleton.roofs.length === 0) continue;
-    const built = buildMiniatureLook(mc.skeleton);
+    const built = buildMiniatureLook(mc.skeleton, mc.grid);
     const roofMeshes = collectMeshes(built.group).filter((m) => m.name.toLowerCase().includes('roof'));
     assert.ok(roofMeshes.length > 0, `${mc.label} 未找到屋面 Mesh`);
 
@@ -173,7 +173,7 @@ test('[05-7.1] 屋面水密与无退化三角形：屋面网格无面积 < 1e-6 
 test('[05-7.1] 无占位几何：eaveCorners 不生成独立小方块装饰', () => {
   // 检查当前 buildMiniatureSkeleton.ts 源码中是否仍在为 eaveCorners 生成独立 box 占位几何
   const c04 = CASES.find((c) => c.label === 'C04')!;
-  const built = buildMiniatureLook(c04.skeleton);
+  const built = buildMiniatureLook(c04.skeleton, c04.grid);
   const roofMeshes = collectMeshes(built.group).filter((m) => m.name.toLowerCase().includes('roof'));
   let hasTinyBoxAtCorner = false;
   for (const corner of c04.skeleton.roofs[0]?.eaveCorners ?? []) {
@@ -201,7 +201,7 @@ test('[05-7.1] 屋面朝上与墙不穿顶：全 42 组屋面上表面法线 n.y
 
   for (const mc of CASES) {
     if (mc.skeleton.roofs.length === 0) continue;
-    const built = buildMiniatureLook(mc.skeleton);
+    const built = buildMiniatureLook(mc.skeleton, mc.grid);
     const meshes = collectMeshes(built.group);
     const roofMeshes = meshes.filter((m) => m.name.toLowerCase().includes('roof'));
     const wallMeshes = meshes.filter((m) => m.name.toLowerCase().includes('wall'));

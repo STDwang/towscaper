@@ -5,6 +5,7 @@ import { createV2DemoIsland, createV2Grid, V2_DEFAULT_SEED } from '../game/islan
 import {
   CAMERA_LIMITS,
   CameraResetAnimator,
+  clampPanTargetHeight,
   clampCameraSpherical,
   clampPanTarget,
   computeIslandBounds,
@@ -32,22 +33,35 @@ test('[B7] 平移范围严格限制在岛包围盒外扩 4 个单位以内且保
   assert.ok(relAfter.distanceTo(relBefore) < 1e-5);
 });
 
-test('[B7] 缩放距离限制在 [6, 40]、俯仰极角限制在 [18°, 72°]', () => {
+test('[B7] 缩放距离限制在配置范围内、俯仰极角限制在 [18°, 88°]', () => {
   const target = new THREE.Vector3(0, 1, 0);
 
-  // 1) 过近且钻到水下（polar > 90°, dist = 2）
+  // 1) 过近且钻到水下（polar > 90°）
   const camTooClose = new THREE.Vector3(2, -1, 0);
   clampCameraSpherical(camTooClose, target);
   const sp1 = new THREE.Spherical().setFromVector3(camTooClose.clone().sub(target));
-  assert.ok(sp1.radius >= 6 - 1e-5 && sp1.radius <= 40 + 1e-5);
+  assert.ok(sp1.radius >= CAMERA_LIMITS.minDistance - 1e-5 && sp1.radius <= CAMERA_LIMITS.maxDistance + 1e-5);
   assert.ok(sp1.phi >= CAMERA_LIMITS.minPolarRad - 1e-5 && sp1.phi <= CAMERA_LIMITS.maxPolarRad + 1e-5);
+  assert.ok(Math.abs(sp1.phi - CAMERA_LIMITS.maxPolarRad) < 1e-5);
 
   // 2) 过远且完全俯视（polar ≈ 0°, dist = 90）
   const camTooFar = new THREE.Vector3(0.01, 91, 0.01);
   clampCameraSpherical(camTooFar, target);
   const sp2 = new THREE.Spherical().setFromVector3(camTooFar.clone().sub(target));
-  assert.ok(sp2.radius >= 6 - 1e-5 && sp2.radius <= 40 + 1e-5);
+  assert.ok(sp2.radius >= CAMERA_LIMITS.minDistance - 1e-5 && sp2.radius <= CAMERA_LIMITS.maxDistance + 1e-5);
   assert.ok(sp2.phi >= CAMERA_LIMITS.minPolarRad - 1e-5 && sp2.phi <= CAMERA_LIMITS.maxPolarRad + 1e-5);
+});
+
+test('[B7] 屏幕空间平移可将视线高度落到海平面附近，且保留相机相对位置', () => {
+  const bounds = computeIslandBounds(new Map(), createV2Grid(V2_DEFAULT_SEED));
+  const target = new THREE.Vector3(0, -2, 0);
+  const camera = new THREE.Vector3(4, 8, 6);
+  const relative = camera.clone().sub(target);
+
+  assert.equal(clampPanTargetHeight(target, camera, bounds), true);
+  assert.equal(target.y, 0.2);
+  assert.ok(camera.clone().sub(target).distanceTo(relative) < 1e-6);
+  assert.equal(clampPanTargetHeight(target, camera, bounds), false);
 });
 
 test('[B7] 复位机位能框住演示岛与空岛，且 0.5 秒平滑过渡准确收敛并可打断', () => {
