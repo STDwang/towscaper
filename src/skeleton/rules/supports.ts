@@ -24,7 +24,7 @@ function isGroundedColumn(voxels: VoxelGrid, quadId: number, level: number): boo
  * 规则 R12、R13、R14（悬空房屋体素的结构支撑）：
  * 仅作用于 y >= 1 且正下方 (quadId, y - 1) 为空的房屋体素，按优先级判定：
  * - R13（廊桥/过街楼）：对边两侧均存在已落地的房屋体素 → 下方为水生成 arch_bridge，下方为台基生成 street_arch；
- * - R12（挑楼）：同层存在相邻的同体块体素，且邻格下层有墙体可锚固 → 生成 corbel 斜撑；
+ * - R12（挑楼）：单格挑出且同层邻格下层有墙体可锚固 → 生成 corbel 斜撑；
  * - R14（吊脚）：其余悬空体素 → 生成 stilt 吊脚柱，垂直落到下方屋面、台基或水面。
  */
 export function evaluateSupports(
@@ -97,19 +97,20 @@ export function evaluateSupports(
         continue;
       }
 
-      // R12：仅将斜撑锚固到邻格实际存在的下层墙体
+      // R12：仅单格挑出且有下层墙体可锚固时使用斜撑；长挑廊改由吊脚柱承托
       let corbelNeighborId: number | null = null;
+      let sameLevelNeighborCount = 0;
       for (let ei = 0; ei < 4; ei++) {
         const nid = quad.edges[ei].neighborId;
         if (nid === null) continue;
         if (cellMassMap.get(coordKey(nid, level)) !== mass.id) continue;
+        sameLevelNeighborCount++;
         if (voxels.has(coordKey(nid, level - 1))) {
           corbelNeighborId = nid;
-          break;
         }
       }
 
-      if (corbelNeighborId !== null) {
+      if (sameLevelNeighborCount === 1 && corbelNeighborId !== null) {
         const nbr = grid.quads[corbelNeighborId];
         const toward = normalize2D(nbr.center.x - quad.center.x, nbr.center.z - quad.center.z);
         const bottomY = Math.max(0, topY - LAYER_HEIGHT);

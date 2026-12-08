@@ -473,6 +473,26 @@ test('悬空相连的上层房屋不能把同样悬空的邻格当作斜撑支�
   assert.ok(sk.supports.every((support) => support.bottomPos.y === -0.3));
 });
 
+test('连续挑出多格的临水房屋使用直达水下的吊脚柱', () => {
+  const voxels: VoxelGrid = new Map();
+  for (const c of [2, 3]) {
+    setVoxel(REG_GRID, voxels, qid(c, 3), 0, 'ink', 1);
+    setVoxel(REG_GRID, voxels, qid(c, 3), 1, 'ink', 2);
+    setVoxel(REG_GRID, voxels, qid(c, 3), 2, 'ink', 3);
+  }
+  for (const c of [4, 5]) {
+    setVoxel(REG_GRID, voxels, qid(c, 3), 2, 'ink', 4);
+  }
+
+  const sk = evaluateSkeleton(REG_GRID, voxels, TEST_SEED, 92);
+  const overhangSupports = sk.supports.filter(
+    (support) => support.quadId === qid(4, 3) || support.quadId === qid(5, 3),
+  );
+  assert.equal(overhangSupports.length, 6);
+  assert.ok(overhangSupports.every((support) => support.kind === 'stilt'));
+  assert.ok(overhangSupports.every((support) => support.bottomPos.y === -0.3));
+});
+
 test('C10 两栋隔一格水二层相连：验证 R13 石拱廊桥 arch_bridge 与过街楼 street_arch', () => {
   // 1) 下方为水 -> arch_bridge
   const bridgeVoxels: VoxelGrid = new Map();
