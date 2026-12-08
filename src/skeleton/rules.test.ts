@@ -7,6 +7,7 @@ import { EAVE_OVERHANG, LAYER_HEIGHT, PLINTH_HEIGHT } from './constants';
 import { evaluateSkeleton } from './evaluate';
 import { hashFloat, hashU32 } from './hash';
 import type { Skeleton } from './types';
+import { buildAllGalleryFixtures } from './galleryFixtures';
 
 /**
  * 构造纯规则四边形测试网格（cols x rows，每格边长 cellSize，CCW-from-+Y 绕向），
@@ -688,6 +689,26 @@ test('C14 沿河街屋（台基 2 格宽 + 靠里 6 格 2 层房屋）：验证 
     }
   }
   assert.equal(sawDock, true);
+});
+
+test('J16 高差一层露台与台基相邻：生成带尺寸的确定性楼梯特征', () => {
+  const fixture = buildAllGalleryFixtures().find((item) => item.id === 'J16');
+  assert.ok(fixture, 'J16 楼梯构型必须存在');
+
+  const skeleton = evaluateSkeleton(fixture.grid, fixture.voxels, fixture.seed, 1);
+  const stairs = skeleton.features.filter((feature) => feature.kind === 'staircase');
+  assert.equal(stairs.length, 1);
+  assert.equal(stairs[0].massId, skeleton.roofs.find((roof) => roof.pClass === 'P4')?.massId);
+
+  const geometry = stairs[0].staircase;
+  assert.ok(geometry, '楼梯特征应携带生成斜梯所需的端点与尺寸');
+  assert.ok(geometry.upper.y > geometry.lower.y);
+  assert.ok(geometry.width > 0);
+  assert.ok(geometry.stepCount >= 5);
+
+  const repeated = evaluateSkeleton(fixture.grid, fixture.voxels, fixture.seed, 1)
+    .features.filter((feature) => feature.kind === 'staircase');
+  assert.deepStrictEqual(stairs, repeated);
 });
 
 test('确定性测试：同一组体素（规则网格与真实不规则网格）求值两次完全深度相等且与插入顺序无关', () => {

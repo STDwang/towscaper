@@ -146,6 +146,12 @@ export interface Feature {
   massId: number | null;
   pos: Vec3;
   dir: Vec3;
+  staircase?: {
+    lower: Vec3;
+    upper: Vec3;
+    width: number;
+    stepCount: number;
+  };
 }
 
 export interface Anchor {

@@ -94,10 +94,10 @@ export function evaluateSkeleton(
   const { stairFeatures } = evaluateStairs(
     grid,
     voxels,
-    masses,
     roofs,
     wallRecordByKey,
     nextFeatureId,
+    seed,
   );
 
   const features: Feature[] = [

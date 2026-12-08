@@ -245,6 +245,34 @@ test('[05-7.1] 屋面水密与无退化三角形：屋面网格无面积 < 1e-6 
   assert.equal(violations.length, 0, `屋面水密校验失败 (${violations.length} 处):\n${violations.slice(0, 6).join('\n')}`);
 });
 
+test('J16 层间楼梯合并进木作批次且不增加 Mesh 数量', () => {
+  const fixture = FIXTURES.find((item) => item.id === 'J16');
+  assert.ok(fixture, 'J16 楼梯构型必须存在');
+  const skeleton = evaluateSkeleton(fixture.grid, fixture.voxels, fixture.seed, 1);
+  const withoutStairs = {
+    ...skeleton,
+    features: skeleton.features.filter((feature) => feature.kind !== 'staircase'),
+  };
+  const builtWithStairs = buildMiniatureLook(skeleton, fixture.grid);
+  const builtWithoutStairs = buildMiniatureLook(withoutStairs, fixture.grid);
+  const meshesWithStairs = collectMeshes(builtWithStairs.group);
+  const meshesWithoutStairs = collectMeshes(builtWithoutStairs.group);
+  const woodWithStairs = meshesWithStairs.find((mesh) => mesh.name === 'miniature-wood');
+  const woodWithoutStairs = meshesWithoutStairs.find((mesh) => mesh.name === 'miniature-wood');
+
+  assert.ok(woodWithStairs, '楼梯应渲染在现有木作批次');
+  assert.ok(woodWithoutStairs, '对照场景应包含木作批次');
+  assert.ok(
+    woodWithStairs.geometry.getAttribute('position').count >
+      woodWithoutStairs.geometry.getAttribute('position').count,
+    '楼梯应为木作批次增加几何顶点',
+  );
+  assert.equal(meshesWithStairs.length, meshesWithoutStairs.length);
+
+  builtWithStairs.dispose();
+  builtWithoutStairs.dispose();
+});
+
 test('[05-7.1] 无占位几何：eaveCorners 不生成独立小方块装饰', () => {
   // 检查当前 buildMiniatureSkeleton.ts 源码中是否仍在为 eaveCorners 生成独立 box 占位几何
   const c04 = CASES.find((c) => c.label === 'C04')!;

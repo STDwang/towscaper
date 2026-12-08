@@ -2360,6 +2360,60 @@ function buildFeatureGeometry(
       0.018,
       0.34,
     );
+  } else if (feature.kind === 'staircase' && feature.staircase) {
+    const { lower, upper, width, stepCount } = feature.staircase;
+    const dx = lower.x - upper.x;
+    const dz = lower.z - upper.z;
+    const run = Math.hypot(dx, dz);
+    if (run < 1e-4 || width <= 0 || stepCount < 1) return;
+
+    const forward: Vec3 = { x: dx / run, y: 0, z: dz / run };
+    const right: Vec3 = { x: -forward.z, y: 0, z: forward.x };
+    const treadDepth = run / stepCount;
+    for (let step = 0; step < stepCount; step++) {
+      const t = (step + 0.5) / stepCount;
+      woodBucket.addOrientedBox(
+        {
+          x: lower.x + (upper.x - lower.x) * t,
+          y: lower.y + (upper.y - lower.y) * t,
+          z: lower.z + (upper.z - lower.z) * t,
+        },
+        right,
+        UP,
+        forward,
+        width * 0.5,
+        0.025,
+        treadDepth * 0.58,
+      );
+    }
+
+    for (const side of [-1, 1]) {
+      const railOffset = side * width * 0.42;
+      const lowerRail: Vec3 = {
+        x: lower.x + right.x * railOffset,
+        y: lower.y + 0.28,
+        z: lower.z + right.z * railOffset,
+      };
+      const upperRail: Vec3 = {
+        x: upper.x + right.x * railOffset,
+        y: upper.y + 0.28,
+        z: upper.z + right.z * railOffset,
+      };
+      woodBucket.addBeam(lowerRail, upperRail, 0.022);
+
+      for (const t of [0, 0.5, 1]) {
+        const base: Vec3 = {
+          x: lower.x + (upper.x - lower.x) * t + right.x * railOffset,
+          y: lower.y + (upper.y - lower.y) * t + 0.04,
+          z: lower.z + (upper.z - lower.z) * t + right.z * railOffset,
+        };
+        woodBucket.addBeam(
+          base,
+          { x: base.x, y: base.y + 0.24, z: base.z },
+          0.018,
+        );
+      }
+    }
   }
 }
 
@@ -3052,9 +3106,9 @@ function buildLifePropsGeometry(
       for (const side of [-1, 1]) {
         roofBucket.addOrientedBox(
           {
-            x: p.x + right.x * side * 0.125 * s,
+            x: p.x + right.x * side * 0.125 * s - fwd.x * 0.03 * s,
             y: p.y + 0.205 * s,
-            z: p.z - fwd.z * 0.03 * s,
+            z: p.z + right.z * side * 0.125 * s - fwd.z * 0.03 * s,
           },
           fwd,
           UP,
