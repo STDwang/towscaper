@@ -72,6 +72,8 @@ import {
   type InkSkyDome,
   type RippledWaterSystem,
 } from './env/skyAndWater';
+import { createAtmosphere, createSongSkyDome, type AtmosphereState, type SongSkyDome } from './env/atmosphere';
+import { createMistBanks, createRainSystem, type MistBankSystem, type RainSystem } from './env/weatherFx';
 import { createProceduralTextures, type ProceduralTextures } from './looks/miniature/textures';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import {
@@ -208,6 +210,8 @@ const _tmpColor = new THREE.Color();
 const _dayBg = new THREE.Color('#A9C2C6');
 const _nightBg = new THREE.Color('#121C2B');
 const _daySun = new THREE.Color('#FFF4DD');
+const _warmSun = new THREE.Color('#FFCB92');
+const _overcastSun = new THREE.Color('#E6ECEA');
 const _nightMoon = new THREE.Color('#7AA2D4');
 const _dayHemiSky = new THREE.Color(0xe5f0f4);
 const _dayHemiGnd = new THREE.Color(0x46636d);
@@ -219,7 +223,6 @@ const _hoverDemolishColor = new THREE.Color('#D95B43');
 const DAY_FOG_DENSITY = 0.0085;
 const NIGHT_FOG_DENSITY = 0.0155;
 
-const RAIN_COUNT = 165;
 const RIPPLE_POOL_SIZE = 22;
 const SKY_LANTERN_COUNT = 22;
 const RIVER_LANTERN_COUNT = 14;
@@ -286,10 +289,16 @@ export class JiangnanEngine {
   private fog: THREE.FogExp2;
 
   // Atmospheric Particles & Living Creatures
-  private rainLines: THREE.LineSegments;
-  private rainPositions: Float32Array;
-  private rainMat: THREE.LineBasicMaterial;
+  private atmosphere: AtmosphereState;
+  private songSky: SongSkyDome;
+  private rain: RainSystem;
+  private mistBanks: MistBankSystem;
   private raindropTimer = 0;
+  private rainHitAccumulator = 0;
+  private ambienceTimer = 0;
+  private sunDir = new THREE.Vector3(0.5, 0.7, 0.5);
+  private rainFocus = new THREE.Vector3();
+  private islandCenter = new THREE.Vector3();
   private environmentSettings: BuildEnvironmentSettings = { ...DEFAULT_BUILD_ENVIRONMENT_SETTINGS };
 
   private skyLanternRoot = new THREE.Group();
@@ -480,7 +489,11 @@ export class JiangnanEngine {
     this.waterSystem.group.visible = false;
     this.scene.add(this.waterSystem.group);
 
-    this.silkWater = createSilkWaterSystem();
+    this.atmosphere = createAtmosphere();
+    this.songSky = createSongSkyDome(this.atmosphere);
+    this.scene.add(this.songSky.mesh);
+
+    this.silkWater = createSilkWaterSystem(this.atmosphere);
     this.scene.add(this.silkWater.group);
 
     // 7. Generate the broad procedural build canvas.
@@ -524,21 +537,14 @@ export class JiangnanEngine {
     }
 
     // 9. Slanted Rain Streaks (江南烟雨)
-    this.rainPositions = new Float32Array(RAIN_COUNT * 2 * 3);
-    const rainGeo = new THREE.BufferGeometry();
-    for (let i = 0; i < RAIN_COUNT; i++) {
-      this.resetRainDrop(i, true);
-    }
-    rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
-    this.rainMat = new THREE.LineBasicMaterial({
-      color: '#EEF5F7',
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    });
-    this.rainLines = new THREE.LineSegments(rainGeo, this.rainMat);
-    this.rainLines.frustumCulled = false;
-    this.scene.add(this.rainLines);
+    this.rain = createRainSystem(this.rand);
+    this.rain.setPixelRatio(this.renderer.getPixelRatio());
+    this.scene.add(this.rain.lines);
+    this.scene.add(this.rain.splashes);
+
+    // 9b. 留白雾带（低贴水面随风横移的宣纸雾团）
+    this.mistBanks = createMistBanks(this.rand);
+    this.scene.add(this.mistBanks.group);
 
     // 10. Rising Sky Lanterns (海上灯市 · 孔明灯)
     this.skyLanternMat = new THREE.MeshBasicMaterial({
@@ -673,22 +679,6 @@ export class JiangnanEngine {
     }
     this.waterGridOverlay = createWaterGridOverlay(this.quadGrid);
     this.scene.add(this.waterGridOverlay.mesh);
-  }
-
-  private resetRainDrop(index: number, randomY: boolean): void {
-    const base = index * 6;
-    const x = (this.rand() - 0.5) * 18;
-    const z = (this.rand() - 0.5) * 18;
-    const y = randomY ? this.rand() * 12.5 : 9.8 + this.rand() * 3.5;
-    const len = 0.42 + this.rand() * 0.24;
-    const slantX = -0.07;
-
-    this.rainPositions[base] = x;
-    this.rainPositions[base + 1] = y;
-    this.rainPositions[base + 2] = z;
-    this.rainPositions[base + 3] = x + slantX;
-    this.rainPositions[base + 4] = y - len;
-    this.rainPositions[base + 5] = z;
   }
 
   private initSkyLanterns(): void {
@@ -1600,6 +1590,10 @@ export class JiangnanEngine {
     this.audio.setMuted(muted);
   }
 
+  public setAmbienceVolume(volume: number): void {
+    this.audio.setAmbienceVolume(volume);
+  }
+
   public setMusicEnabled(enabled: boolean): void {
     this.audio.setMusicEnabled(enabled);
   }
@@ -1769,6 +1763,7 @@ export class JiangnanEngine {
 
     const onPointerDown = (e: PointerEvent) => {
       if (this.photoMode) return;
+      this.audio.unlock();
       this.isPointerDown = true;
       this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
     };
@@ -1877,28 +1872,72 @@ export class JiangnanEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
-  private updateAtmosphereBlend(_blendDt: number): void {
+  private updateAtmosphereBlend(dt: number): void {
     this.nightFactor = 0;
-    this.scene.background = new THREE.Color('#D8CBAA');
-    this.fog.color.copy(_dayBg);
-    this.fog.density = DAY_FOG_DENSITY * 3 * this.environmentSettings.fogIntensity;
-    this.scene.fog =
-      this.imageryFlags.fogCards && this.environmentSettings.fogIntensity > 0.001
-        ? this.fog
-        : null;
+    const env = this.environmentSettings;
+    const azimuth = THREE.MathUtils.degToRad(env.sunAzimuthDeg);
+    const elevation = THREE.MathUtils.degToRad(env.sunElevationDeg);
+    this.sunDir.set(
+      Math.cos(azimuth) * Math.cos(elevation),
+      Math.sin(elevation),
+      Math.sin(azimuth) * Math.cos(elevation),
+    );
+    this.islandCenter.set(this.islandBounds.centerX, 0, this.islandBounds.centerZ);
+    this.atmosphere.update(dt, env, this.sunDir, this.islandCenter);
+    const atmo = this.atmosphere;
+    const au = atmo.uniforms;
+
+    // 天穹与雾色：雾融入地平雾带，背景色作为无天穹时的兜底
+    _tmpColor.copy(au.uMistColor.value);
+    (this.scene.background as THREE.Color).copy(_tmpColor);
+    this.fog.color.copy(au.uMistColor.value);
+    this.fog.density = 0.004 + 0.03 * au.uFog.value + 0.004 * au.uRain.value;
+    this.scene.fog = this.imageryFlags.fogCards ? this.fog : null;
+
     this.skyDome.mesh.visible = false;
     this.waterSystem.group.visible = false;
     this.silkWater.setVisible(true);
-    this.silkWater.update(this.elapsedTime);
-    this.rainLines.visible =
-      this.imageryFlags.rain && this.environmentSettings.rainIntensity > 0.001;
-    this.rainMat.opacity = 0.34 * this.environmentSettings.rainIntensity;
+    this.silkWater.setIsland(this.islandBounds.centerX, this.islandBounds.centerZ, this.islandBounds.radiusXZ);
+    this.silkWater.update(this.elapsedTime, this.camera);
+    this.rain.setVisible(this.imageryFlags.rain && env.rainIntensity > 0.001);
+
+    // 光影：低日偏暖；云量与掠过的云影压暗日光、柔化并减淡阴影，阴天天光略增
+    const elevDeg = env.sunElevationDeg;
+    const warmth = 1 - THREE.MathUtils.smoothstep(elevDeg, 14, 48);
+    const cover = atmo.cloudCover;
+    const occl = atmo.sunOcclusion;
+    const sunDim = (1 - 0.5 * occl) * (1 - 0.22 * cover) * (1 - 0.18 * au.uRain.value);
+    this.keyLight.color.copy(_daySun).lerp(_warmSun, warmth * 0.75).lerp(_overcastSun, cover * 0.4);
+    this.keyLight.intensity = 2.05 * env.lightIntensity * sunDim;
+    this.keyLight.shadow.radius = 2.4 + cover * 3.2 + occl * 2;
+    this.keyLight.shadow.intensity = THREE.MathUtils.clamp(1 - 0.4 * occl - 0.2 * cover, 0.35, 1);
+    this.hemiLight.color.copy(_dayHemiSky).lerp(au.uZenithColor.value, 0.35);
+    this.hemiLight.groundColor.copy(_dayHemiGnd).lerp(au.uSeaDeep.value, 0.4);
+    this.hemiLight.intensity = 0.72 * (0.2 + 0.8 * env.lightIntensity) * (1 + 0.2 * cover + 0.15 * occl);
+    this.rimLight.intensity = 0.36 * env.lightIntensity * (1 - 0.3 * cover);
+
     this.skyLanternRoot.visible = false;
     this.riverLanternRoot.visible = false;
-    this.smokeRoot.visible = true;
+    this.smokeRoot.visible = this.imageryFlags.smoke;
     this.materials.updateAtmosphere(0, this.elapsedTime);
+    this.materials.setWetness(au.uRain.value);
     if (this.bloomPass) this.bloomPass.strength = 0;
-    if (this.tiltShiftPass) this.tiltShiftPass.enabled = false;
+    if (this.tiltShiftPass) {
+      this.tiltShiftPass.enabled = !this.isSoftwareGl;
+      const tu = this.tiltShiftPass.uniforms;
+      tu.uRain.value = au.uRain.value;
+      tu.uFog.value = au.uFog.value;
+      tu.uCloud.value = cover;
+      tu.uTime.value = this.elapsedTime;
+      tu.uMist.value.copy(au.uMistColor.value);
+    }
+
+    // 环境声：每 0.25s 同步一次天气参数
+    this.ambienceTimer -= dt;
+    if (this.ambienceTimer <= 0) {
+      this.ambienceTimer = 0.25;
+      this.audio.updateWeather(env.rainIntensity, atmo.wind, atmo.gust, env.fogIntensity);
+    }
   }
 
   private tick = (): void => {
@@ -1972,32 +2011,46 @@ export class JiangnanEngine {
     }
 
     // 9. Animate Slanted Rain Streaks & Raindrop Ripples
-    if (this.rainLines.visible) {
-      const fallSpeed = 12.5 * dt;
-      const driftX = -1.75 * dt;
-      for (let i = 0; i < RAIN_COUNT; i++) {
-        const base = i * 6;
-        this.rainPositions[base] += driftX;
-        this.rainPositions[base + 1] -= fallSpeed;
-        this.rainPositions[base + 3] += driftX;
-        this.rainPositions[base + 4] -= fallSpeed;
-        if (this.rainPositions[base + 1] < 0) {
-          this.resetRainDrop(i, false);
-        }
-      }
-      (this.rainLines.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    const target = this.controls.target;
+    const camDist = this.camera.position.distanceTo(target);
+    if (this.rain.lines.visible) {
+      const rain = this.environmentSettings.rainIntensity;
+      this.rainFocus.set(target.x, 0, target.z);
+      const hits = this.rain.update(dt, {
+        intensity: rain,
+        windDir: this.atmosphere.windDir,
+        wind: this.atmosphere.wind,
+        focus: this.rainFocus,
+        spread: THREE.MathUtils.clamp(camDist * 0.6, 9, 30),
+        color: this.atmosphere.uniforms.uCloudLight.value,
+      });
+      this.rainHitAccumulator += hits;
 
       this.raindropTimer -= dt;
       if (this.raindropTimer <= 0) {
-        const rain = this.environmentSettings.rainIntensity;
-        this.raindropTimer = 0.22 + this.rand() * 0.28 + (1 - rain) * 0.45;
+        this.raindropTimer = 0.16 + this.rand() * 0.22 + (1 - rain) * 0.4;
         if (this.imageryFlags.ripples) {
-          const rx = (this.rand() - 0.5) * 12;
-          const rz = (this.rand() - 0.5) * 12;
-          this.spawnRipple(rx, rz, 1.45, 0.72);
+          const spread = THREE.MathUtils.clamp(camDist * 0.45, 6, 18);
+          const rx = target.x + (this.rand() - 0.5) * 2 * spread;
+          const rz = target.z + (this.rand() - 0.5) * 2 * spread;
+          this.spawnRipple(rx, rz, 1.1 + rain * 0.8, 0.6 + rain * 0.25);
         }
       }
+      if (this.rainHitAccumulator > 0) {
+        this.audio.notifyRainHits(this.rainHitAccumulator);
+        this.rainHitAccumulator = 0;
+      }
     }
+
+    this.mistBanks.update(dt, {
+      fog: this.imageryFlags.fogCards ? this.atmosphere.uniforms.uFog.value : 0,
+      rain: this.atmosphere.uniforms.uRain.value,
+      windDir: this.atmosphere.windDir,
+      wind: this.atmosphere.wind,
+      center: this.islandCenter,
+      radius: this.islandBounds.radiusXZ,
+      color: this.atmosphere.uniforms.uMistColor.value,
+    });
 
     // 10. Animate Rising Sky Lanterns & Floating River Lanterns (Night Mode)
     if (this.skyLanternRoot.visible) {
@@ -2050,6 +2103,8 @@ export class JiangnanEngine {
     }
     this.updateKeyLightPosition();
     this.extendCanvasToCamera();
+    this.songSky.update(this.camera);
+    this.silkWater.update(this.elapsedTime, this.camera);
 
     const t0 = performance.now();
     if (this.composer) {
@@ -2250,14 +2305,11 @@ export class JiangnanEngine {
     if (flags.ripples !== undefined) this.imageryFlags.ripples = flags.ripples;
     if (flags.petals !== undefined) this.imageryFlags.petals = flags.petals;
     if (flags.fogCards !== undefined) this.imageryFlags.fogCards = flags.fogCards;
-    if (flags.smoke !== undefined) this.smokeRoot.visible = flags.smoke;
+    if (flags.smoke !== undefined) this.imageryFlags.smoke = flags.smoke;
   }
 
   public setEnvironmentSettings(settings: BuildEnvironmentSettings): void {
     this.environmentSettings = normalizeBuildEnvironmentSettings(settings);
-    this.keyLight.intensity = 2.05 * this.environmentSettings.lightIntensity;
-    this.hemiLight.intensity = 0.72 * (0.2 + 0.8 * this.environmentSettings.lightIntensity);
-    this.rimLight.intensity = 0.36 * this.environmentSettings.lightIntensity;
     this.updateKeyLightPosition();
   }
 
@@ -2364,7 +2416,9 @@ export class JiangnanEngine {
     this.geos.dispose();
     this.materials.dispose();
     this.textures.dispose();
-    this.rainMat.dispose();
+    this.rain.dispose();
+    this.mistBanks.dispose();
+    this.songSky.dispose();
     this.skyLanternMat.dispose();
     this.skyLanternTrailMat.dispose();
     this.renderer.dispose();

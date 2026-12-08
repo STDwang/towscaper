@@ -15,6 +15,8 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Waves,
+  Wind,
 } from 'lucide-react';
 import {
   CANONICAL_PALETTE_IDS,
@@ -24,6 +26,37 @@ import {
   type ToolMode,
 } from '../game/types';
 import type { BuildEnvironmentSettings } from '../render/environmentSettings';
+
+interface WeatherPreset {
+  id: string;
+  name: string;
+  hint: string;
+  settings: Partial<BuildEnvironmentSettings>;
+}
+
+/** 四种江南天气册页：一键切换雨、雾、风与日光 */
+const WEATHER_PRESETS: WeatherPreset[] = [
+  { id: 'clear', name: '晴岚', hint: '天朗云淡，海面碎银', settings: { rainIntensity: 0, fogIntensity: 0.12, windStrength: 0.22, lightIntensity: 1.15, sunElevationDeg: 52 } },
+  { id: 'drizzle', name: '烟雨', hint: '斜风细雨，水面点点', settings: { rainIntensity: 0.32, fogIntensity: 0.36, windStrength: 0.3, lightIntensity: 0.95, sunElevationDeg: 46 } },
+  { id: 'storm', name: '骤雨', hint: '急雨压城，浪涌风啸', settings: { rainIntensity: 0.92, fogIntensity: 0.3, windStrength: 0.82, lightIntensity: 0.72, sunElevationDeg: 40 } },
+  { id: 'mist', name: '晨雾', hint: '低日斜照，雾锁水乡', settings: { rainIntensity: 0.02, fogIntensity: 0.86, windStrength: 0.12, lightIntensity: 0.88, sunElevationDeg: 20 } },
+];
+
+function matchesPreset(env: BuildEnvironmentSettings, preset: WeatherPreset): boolean {
+  return Object.entries(preset.settings).every(
+    ([key, value]) => Math.abs((env[key as keyof BuildEnvironmentSettings] as number) - (value as number)) < 0.015,
+  );
+}
+
+/** 依当前天气给出题签，如「烟雨 · 薄雾 · 和风」 */
+export function describeWeather(env: BuildEnvironmentSettings): string {
+  const rain = env.rainIntensity;
+  const fog = env.fogIntensity;
+  const sky = rain < 0.03 ? (fog > 0.6 ? '雾' : env.lightIntensity > 0.6 ? '晴' : '阴') : rain < 0.3 ? '细雨' : rain < 0.65 ? '烟雨' : '骤雨';
+  const mist = fog < 0.15 ? '' : fog < 0.5 ? '薄雾' : '浓雾';
+  const wind = env.windStrength < 0.2 ? '微风' : env.windStrength < 0.55 ? '和风' : '劲风';
+  return [sky, sky === '雾' ? '' : mist, wind].filter(Boolean).join(' · ');
+}
 
 export interface HudOverlayProps {
   palette: PaletteId;
@@ -39,6 +72,8 @@ export interface HudOverlayProps {
   redoCount: number;
   fileNotice: { message: string; isError: boolean } | null;
   environmentSettings: BuildEnvironmentSettings;
+  ambienceVolume: number;
+  onAmbienceVolumeChange: (volume: number) => void;
   onSelectPalette: (palette: PaletteId) => void;
   onSelectToolMode: (mode: ToolMode) => void;
   onEnvironmentSettingsChange: (update: Partial<BuildEnvironmentSettings>) => void;
@@ -68,6 +103,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   redoCount,
   fileNotice,
   environmentSettings,
+  ambienceVolume,
+  onAmbienceVolumeChange,
   onSelectPalette,
   onSelectToolMode,
   onEnvironmentSettingsChange,
@@ -87,10 +124,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const activePaletteId = normalizePaletteId(palette);
   const activePaletteSpec = PALETTE_CATALOG[activePaletteId];
 
-  const inkLineBtn =
-    'border border-[#2A2218]/30 bg-[#E3D5B8]/65 text-[#241C14] hover:border-[#2A2218]/60 hover:bg-[#E3D5B8]/88';
-  const popoverSurface =
-    'border border-[#2A2218]/28 bg-[#E6D9BE]/94 text-[#2A2218] shadow-[0_10px_28px_rgba(42,34,24,0.14)]';
+  const inkLineBtn = 'silk-btn text-[#241C14]';
+  const popoverSurface = 'silk-panel text-[#2A2218]';
+  const activeSealBtn = 'silk-btn silk-btn-active text-[#9E311E]';
+  const weatherLabel = describeWeather(environmentSettings);
   const mutedText = 'text-[#5D5140]';
   const subtleDivider = 'bg-[#2A2218]/18';
   const setSunDirectionFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -156,27 +193,43 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               口袋江南
             </h1>
             {/* 下钤朱文小印 */}
-            <span
-              aria-hidden="true"
-              className="font-editorial flex h-5 w-5 items-center justify-center rounded-[2px] border border-[#C2452F] text-[10px] leading-none font-semibold text-[#C2452F] sm:h-[22px] sm:w-[22px] sm:text-[11px]"
-            >
-              印
+            <span aria-hidden="true" className="seal-stamp font-editorial">
+              江南
             </span>
           </div>
 
-          {/* 实时建造状态 */}
-          <div className="mt-0.5 hidden items-center gap-1.5 text-[11px] tracking-[0.08em] text-[#5D5140] sm:flex">
-            <span data-testid="voxel-count" className="tabular-nums">
-              {blockCount} 块
-            </span>
-            <span aria-hidden="true" className="opacity-40">·</span>
-            <span
-              data-testid="undo-status"
-              className="tabular-nums"
-              title={`可撤销 ${undoCount} 步，可重做 ${redoCount} 步`}
+          <div className="mt-0.5 flex flex-col items-start gap-1.5">
+            {/* 实时建造状态 */}
+            <div className="hidden items-center gap-1.5 text-[11px] tracking-[0.08em] text-[#5D5140] sm:flex">
+              <span data-testid="voxel-count" className="tabular-nums">
+                {blockCount} 块
+              </span>
+              <span aria-hidden="true" className="opacity-40">·</span>
+              <span
+                data-testid="undo-status"
+                className="tabular-nums"
+                title={`可撤销 ${undoCount} 步，可重做 ${redoCount} 步`}
+              >
+                {canUndo ? `可撤 ${undoCount} 步` : '未改动'}
+              </span>
+            </div>
+            {/* 天气题签：点击展开天气册页 */}
+            <button
+              type="button"
+              data-testid="weather-chip"
+              onClick={() => setEnvironmentPanelOpen((open) => !open)}
+              title="当前天气，点击调节"
+              className="weather-chip flex items-center gap-1.5 rounded-[3px] px-2 py-1 text-[11px] tracking-[0.14em] text-[#3A3024]"
             >
-              {canUndo ? `可撤 ${undoCount} 步` : '未改动'}
-            </span>
+              {environmentSettings.rainIntensity > 0.03 ? (
+                <CloudRain className="h-3.5 w-3.5 shrink-0 text-[#4F6F6C]" />
+              ) : environmentSettings.fogIntensity > 0.5 ? (
+                <CloudFog className="h-3.5 w-3.5 shrink-0 text-[#4F6F6C]" />
+              ) : (
+                <Sun className="h-3.5 w-3.5 shrink-0 text-[#B5813A]" />
+              )}
+              <span>{weatherLabel}</span>
+            </button>
           </div>
         </div>
 
@@ -189,7 +242,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             aria-label={muted ? '取消静音' : '静音'}
             aria-pressed={muted}
             title={muted ? '开启五声音效' : '静音'}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] transition-colors duration-150 ${inkLineBtn}`}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] ${inkLineBtn}`}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -200,8 +253,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             aria-label={musicEnabled ? '关闭背景音乐' : '开启背景音乐'}
             aria-pressed={musicEnabled}
             title={musicEnabled ? '关闭民乐背景音乐' : '开启民乐背景音乐'}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] transition-colors duration-150 ${
-              musicEnabled ? 'border border-[#C2452F]/55 bg-[#C2452F]/10 text-[#9E311E]' : inkLineBtn
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] ${
+              musicEnabled ? activeSealBtn : inkLineBtn
             }`}
           >
             <Music2 className="h-4 w-4" />
@@ -212,9 +265,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             onClick={() => setEnvironmentPanelOpen((open) => !open)}
             aria-label={environmentPanelOpen ? '关闭光照与天气设置' : '光照与天气设置'}
             aria-expanded={environmentPanelOpen}
-            title="调节日光方向、雨量与雾度"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] transition-colors duration-150 ${
-              environmentPanelOpen ? 'border border-[#C2452F]/55 bg-[#C2452F]/10 text-[#9E311E]' : inkLineBtn
+            title="调节天气、日光、风雨雾与环境声"
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] ${
+              environmentPanelOpen ? activeSealBtn : inkLineBtn
             }`}
           >
             <Sun className="h-4 w-4" />
@@ -226,7 +279,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             onClick={onEnterPhotoMode}
             aria-label="拍照模式"
             title="隐藏界面，纯净留影"
-            className={`flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.12em] transition-colors duration-150 sm:px-3 ${inkLineBtn}`}
+            className={`flex h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.12em] sm:px-3 ${inkLineBtn}`}
           >
             <Camera className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">留影</span>
@@ -238,12 +291,35 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {environmentPanelOpen && (
         <section
           aria-label="光照与天气设置"
-          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 w-[min(19rem,calc(100vw-2rem))] rounded-[4px] p-3 sm:right-6 ${popoverSurface}`}
+          className={`pointer-events-auto fixed top-[4.75rem] right-4 z-20 max-h-[calc(100vh-6rem)] w-[min(19.5rem,calc(100vw-2rem))] overflow-y-auto rounded-[4px] p-3 sm:right-6 ${popoverSurface}`}
         >
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-xs font-semibold tracking-[0.16em]">光照与天气</h2>
-            <span className={`text-[10px] tracking-[0.08em] ${mutedText}`}>实时生效</span>
+          <div className="mb-2.5 flex items-center justify-between">
+            <h2 className="text-xs font-semibold tracking-[0.16em]">天气册页</h2>
+            <span className={`text-[10px] tracking-[0.08em] ${mutedText}`}>{weatherLabel}</span>
           </div>
+
+          {/* 四时天气预设 */}
+          <div role="group" aria-label="天气预设" className="mb-3 grid grid-cols-4 gap-1.5">
+            {WEATHER_PRESETS.map((preset) => {
+              const active = matchesPreset(environmentSettings, preset);
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`weather-${preset.id}`}
+                  aria-pressed={active}
+                  title={preset.hint}
+                  onClick={() => onEnvironmentSettingsChange(preset.settings)}
+                  className={`flex h-11 flex-col items-center justify-center rounded-[3px] text-[12px] leading-tight tracking-[0.12em] ${
+                    active ? activeSealBtn : inkLineBtn
+                  }`}
+                >
+                  <span className="font-semibold">{preset.name}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div aria-hidden="true" className={`mb-3 h-px w-full ${subtleDivider}`} />
 
           <div className="mb-3">
             <div className="mb-1.5 flex items-center justify-between text-[11px]">
@@ -317,7 +393,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             />
           </label>
 
-          <label className="block">
+          <label className="mb-3 block">
             <span className="mb-1 flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1.5"><CloudFog className="h-3.5 w-3.5" />雾度</span>
               <span className={mutedText}>{Math.round(environmentSettings.fogIntensity * 100)}%</span>
@@ -333,6 +409,43 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               className="h-4 w-full cursor-pointer accent-[#C2452F]"
             />
           </label>
+
+          <label className="mb-3 block">
+            <span className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5"><Wind className="h-3.5 w-3.5" />风力</span>
+              <span className={mutedText}>{Math.round(environmentSettings.windStrength * 100)}%</span>
+            </span>
+            <input
+              aria-label="风力"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={environmentSettings.windStrength}
+              onChange={(event) => onEnvironmentSettingsChange({ windStrength: Number(event.currentTarget.value) })}
+              className="h-4 w-full cursor-pointer accent-[#C2452F]"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5"><Waves className="h-3.5 w-3.5" />海浪雨声</span>
+              <span className={mutedText}>{muted ? '已静音' : `${Math.round(ambienceVolume * 100)}%`}</span>
+            </span>
+            <input
+              aria-label="环境声音量"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={ambienceVolume}
+              onChange={(event) => onAmbienceVolumeChange(Number(event.currentTarget.value))}
+              className="h-4 w-full cursor-pointer accent-[#C2452F]"
+            />
+          </label>
+          <p className={`mt-2 text-[10px] leading-relaxed tracking-[0.04em] ${mutedText}`}>
+            云会随风飘移聚散，海面映出云影与日光；轻点画面即可听到海浪、雨声与风声。
+          </p>
         </section>
       )}
 
@@ -355,7 +468,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div
               role="group"
               aria-label="十二套建筑设色"
-              className="flex flex-wrap items-center justify-center gap-1.5 rounded-[4px] border border-[#2A2218]/22 bg-[#E3D5B8]/65 px-2.5 py-1.5 sm:gap-2 sm:px-3"
+              className="silk-panel flex flex-wrap items-center justify-center gap-1.5 rounded-[4px] px-2.5 py-1.5 sm:gap-2 sm:px-3"
             >
               {CANONICAL_PALETTE_IDS.map((pid) => {
                 const spec = PALETTE_CATALOG[pid];
@@ -425,13 +538,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div
               role="group"
               aria-label="建造与拆除模式"
-              className="flex items-center overflow-hidden rounded-[3px] border border-[#2A2218]/30 bg-[#E3D5B8]/65"
+              className="silk-btn flex items-center overflow-hidden rounded-[3px]"
             >
               <button
                 type="button"
                 onClick={() => onSelectToolMode('build')}
                 aria-pressed={toolMode === 'build'}
-                className={`flex h-8 items-center gap-1.5 whitespace-nowrap px-3 text-xs tracking-[0.14em] transition-colors duration-150 ${
+                className={`flex h-9 items-center gap-1.5 whitespace-nowrap px-3 text-xs tracking-[0.14em] transition-colors duration-150 ${
                   toolMode === 'build'
                     ? 'bg-[#2A2218] text-[#F4EBDA]'
                     : 'bg-transparent text-[#3A3024] hover:bg-[#2A2218]/6'
@@ -445,7 +558,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 type="button"
                 onClick={() => onSelectToolMode('demolish')}
                 aria-pressed={toolMode === 'demolish'}
-                className={`flex h-8 items-center gap-1.5 whitespace-nowrap px-3 text-xs tracking-[0.14em] transition-colors duration-150 ${
+                className={`flex h-9 items-center gap-1.5 whitespace-nowrap px-3 text-xs tracking-[0.14em] transition-colors duration-150 ${
                   toolMode === 'demolish'
                     ? 'bg-[#C2452F] text-[#F8F1E1]'
                     : 'bg-transparent text-[#3A3024] hover:bg-[#C2452F]/8'
@@ -465,10 +578,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 disabled={!canUndo}
                 aria-label="撤销"
                 title="撤销 (Ctrl+Z)"
-                className={`flex h-8 items-center gap-1 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 ${
+                className={`flex h-9 items-center gap-1 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] ${
                   canUndo
                     ? inkLineBtn
-                    : 'cursor-not-allowed border border-[#2A2218]/18 bg-[#E3D5B8]/45 text-[#5D5140]/55'
+                    : 'silk-btn cursor-not-allowed opacity-50 text-[#5D5140]'
                 }`}
               >
                 <Undo2 className="h-3.5 w-3.5 shrink-0" />
@@ -481,10 +594,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 disabled={!canRedo}
                 aria-label="重做"
                 title="重做 (Ctrl+Y / Ctrl+Shift+Z)"
-                className={`flex h-8 items-center gap-1 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 ${
+                className={`flex h-9 items-center gap-1 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] ${
                   canRedo
                     ? inkLineBtn
-                    : 'cursor-not-allowed border border-[#2A2218]/18 bg-[#E3D5B8]/45 text-[#5D5140]/55'
+                    : 'silk-btn cursor-not-allowed opacity-50 text-[#5D5140]'
                 }`}
               >
                 <Redo2 className="h-3.5 w-3.5 shrink-0" />
@@ -511,7 +624,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 onClick={onSaveIsland}
                 aria-label="保存 TXT 存档"
                 title="下载当前建模数据为 TXT 文件"
-                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 sm:px-3 ${inkLineBtn}`}
+                className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] sm:px-3 ${inkLineBtn}`}
               >
                 <Download className="h-3.5 w-3.5 shrink-0" />
                 <span>保存</span>
@@ -522,7 +635,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="加载 TXT 存档"
                 title="选择 TXT 文件并加载建模数据"
-                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 sm:px-3 ${inkLineBtn}`}
+                className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] sm:px-3 ${inkLineBtn}`}
               >
                 <Upload className="h-3.5 w-3.5 shrink-0" />
                 <span>加载</span>
@@ -536,7 +649,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 onClick={onRandomIsland}
                 aria-label="随机生成新岛屿"
                 title="随机重生成一座江南水乡"
-                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 sm:px-3 ${inkLineBtn}`}
+                className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] sm:px-3 ${inkLineBtn}`}
               >
                 <Shuffle className="h-3.5 w-3.5 shrink-0" />
                 <span>随机</span>
@@ -548,7 +661,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 onClick={onClearIsland}
                 aria-label="清空"
                 title="清空全部建筑（可撤销）"
-                className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[#2A2218]/30 bg-[#E3D5B8]/65 px-2.5 text-xs tracking-[0.1em] text-[#3A3024] transition-colors duration-150 hover:border-[#C2452F]/60 hover:bg-[#E3D5B8]/90 hover:text-[#9E311E] sm:px-3"
+                className="silk-btn flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] text-[#3A3024] hover:text-[#9E311E] sm:px-3"
               >
                 <Trash2 className="h-3.5 w-3.5 shrink-0" />
                 <span>清空</span>
@@ -557,7 +670,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           {/* 极淡操作题注 */}
-          <p className="hidden rounded-[2px] bg-[#E3D5B8]/55 px-2.5 py-0.5 text-[11px] tracking-[0.12em] text-[#2A2218]/80 sm:block">
+          <p className="weather-chip hidden rounded-[2px] px-2.5 py-0.5 text-[11px] tracking-[0.12em] text-[#2A2218]/80 sm:block">
             左键点水筑屋 · 右键拆除 · 拖拽旋转 · 中键平移 · F/双击水面复位 · Ctrl+Z 撤销
           </p>
       </div>

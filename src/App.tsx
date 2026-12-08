@@ -29,6 +29,7 @@ export default function App() {
   const [environmentSettings, setEnvironmentSettings] = useState<BuildEnvironmentSettings>(
     DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
   );
+  const [ambienceVolume, setAmbienceVolume] = useState(0.8);
 
   // Mount Three.js engine once in isolated sibling ref container so HUD state never rebuilds WebGL
   useEffect(() => {
@@ -127,6 +128,11 @@ export default function App() {
       engineRef.current?.setEnvironmentSettings(next);
       return next;
     });
+  }, []);
+
+  const handleAmbienceVolumeChange = useCallback((volume: number) => {
+    setAmbienceVolume(volume);
+    engineRef.current?.setAmbienceVolume(volume);
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -248,6 +254,8 @@ export default function App() {
         redoCount={redoCount}
         fileNotice={fileNotice}
         environmentSettings={environmentSettings}
+        ambienceVolume={ambienceVolume}
+        onAmbienceVolumeChange={handleAmbienceVolumeChange}
         onSelectPalette={handleSelectPalette}
         onSelectToolMode={handleSelectToolMode}
         onEnvironmentSettingsChange={handleEnvironmentSettingsChange}

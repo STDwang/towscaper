@@ -20,6 +20,85 @@
   font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Kaiti SC", "SimSun", Georgia, serif;
 }
 
+/* 宋画册页绢本面板：淡绢底 + 内描金细线 + 外淡墨框 */
+.silk-panel {
+  border: 1px solid rgba(42, 34, 24, 0.28);
+  background-color: rgba(232, 220, 194, 0.9);
+  background-image:
+    linear-gradient(180deg, rgba(246, 238, 218, 0.7) 0%, rgba(226, 212, 182, 0.55) 100%),
+    repeating-linear-gradient(90deg, rgba(120, 96, 60, 0.035) 0px, rgba(120, 96, 60, 0.035) 1px, transparent 1px, transparent 3px);
+  box-shadow:
+    inset 0 0 0 2px rgba(250, 244, 228, 0.55),
+    inset 0 0 0 3px rgba(181, 129, 58, 0.22),
+    0 8px 22px rgba(42, 34, 24, 0.14);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.silk-btn {
+  border: 1px solid rgba(42, 34, 24, 0.3);
+  background-color: rgba(230, 218, 190, 0.78);
+  background-image: linear-gradient(180deg, rgba(248, 241, 224, 0.75) 0%, rgba(224, 209, 178, 0.4) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 242, 0.7),
+    0 2px 6px rgba(42, 34, 24, 0.1);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+.silk-btn:hover {
+  border-color: rgba(42, 34, 24, 0.55);
+  background-color: rgba(238, 228, 204, 0.92);
+}
+
+.silk-btn:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(42, 34, 24, 0.18);
+}
+
+/* 选中态：朱砂印泥 */
+.silk-btn-active {
+  border-color: rgba(194, 69, 47, 0.6);
+  background-color: rgba(194, 69, 47, 0.12);
+  background-image: linear-gradient(180deg, rgba(255, 236, 222, 0.55) 0%, rgba(194, 69, 47, 0.1) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 244, 232, 0.5),
+    0 2px 8px rgba(158, 49, 30, 0.16);
+}
+
+.weather-chip {
+  border: 1px solid rgba(42, 34, 24, 0.18);
+  background-color: rgba(232, 220, 194, 0.62);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.weather-chip:hover {
+  border-color: rgba(194, 69, 47, 0.45);
+  background-color: rgba(238, 228, 204, 0.85);
+}
+
+/* 朱文双字方印 */
+.seal-stamp {
+  display: flex;
+  width: 20px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  writing-mode: vertical-rl;
+  border-radius: 3px;
+  background-color: #b8402b;
+  background-image: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.18), transparent 55%);
+  box-shadow: inset 0 0 0 1.5px rgba(248, 234, 214, 0.75), 0 1px 3px rgba(120, 30, 18, 0.25);
+  color: #f8ecd8;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.12em;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

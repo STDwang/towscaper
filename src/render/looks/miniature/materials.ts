@@ -47,6 +47,8 @@ export interface JiangnanMaterialLibrary {
   riverLantern: THREE.MeshBasicMaterial;
   cordDark: THREE.MeshBasicMaterial;
   updateAtmosphere: (nightFactor: number, elapsedTime: number) => void;
+  /** 雨天湿润度 0..1：屋瓦与石面变深、更光滑，可映出天光 */
+  setWetness: (wetness: number) => void;
   dispose: () => void;
 }
 
@@ -69,6 +71,7 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
   const sharedUniforms = {
     uShadowTint: { value: DAY_SHADOW_TINT.clone() },
     uNightFactor: { value: 0 },
+    uWetness: { value: 0 },
   };
 
   const track = <T extends THREE.Material>(m: T): T => {
@@ -85,18 +88,24 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uShadowTint = sharedUniforms.uShadowTint;
       shader.uniforms.uNightFactor = sharedUniforms.uNightFactor;
+      shader.uniforms.uWetness = sharedUniforms.uWetness;
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
            uniform vec3 uShadowTint;
-           uniform float uNightFactor;`,
+           uniform float uNightFactor;
+           uniform float uWetness;`,
         )
         .replace(
           '#include <dithering_fragment>',
           `float lum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
            float shadowWeight = (1.0 - smoothstep(0.06, 0.54, lum)) * mix(0.24, 0.28, uNightFactor);
            gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * 0.66 + uShadowTint * 0.38, shadowWeight);
+           // 受光面淡淡的暖绢色高光，雨天整体略深并偏冷
+           float sunWeight = smoothstep(0.58, 0.95, lum) * 0.1 * (1.0 - uWetness * 0.6);
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(1.05, 1.0, 0.9), sunWeight);
+           gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.9, 0.93, 0.95), uWetness);
            #include <dithering_fragment>`,
         );
     };
@@ -498,6 +507,29 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
     riverLantern.opacity = Math.max(0, (t - 0.12) / 0.88) * 0.96;
   };
 
+  // 记录可被雨打湿表面的干燥粗糙度
+  const wettable: Array<{ mat: THREE.MeshStandardMaterial; dry: number; wet: number }> = [];
+  for (const set of Object.values(palettes)) {
+    for (const m of [set.roofPrimary, set.roofPrimaryAo, set.roofSecondary]) {
+      wettable.push({ mat: m, dry: m.roughness, wet: 0.42 });
+    }
+    for (const m of [set.stone, set.stoneAo]) wettable.push({ mat: m, dry: m.roughness, wet: 0.55 });
+  }
+  for (const m of [bridgeStone, bridgeStoneAo, boatAwning, boatWood]) {
+    wettable.push({ mat: m, dry: m.roughness, wet: 0.5 });
+  }
+  let lastWetness = -1;
+  const setWetness = (wetness: number) => {
+    const w = THREE.MathUtils.clamp(wetness, 0, 1);
+    if (Math.abs(w - lastWetness) < 0.002) return;
+    lastWetness = w;
+    sharedUniforms.uWetness.value = w;
+    for (const entry of wettable) {
+      entry.mat.roughness = THREE.MathUtils.lerp(entry.dry, entry.wet, w);
+      entry.mat.envMapIntensity = 1 + w * 0.8;
+    }
+  };
+
   return {
     palettes,
     stiltIron,
@@ -532,6 +564,7 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
     riverLantern,
     cordDark,
     updateAtmosphere,
+    setWetness,
     dispose: () => {
       for (const m of disposable) m.dispose();
     },

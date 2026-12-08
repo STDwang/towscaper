@@ -192,10 +192,10 @@ const InkCompositeShader = {
         }
       }
 
-      // F2 画面四周约 8% 纯绢底留白边（仅作用于非建筑水面区域，柔和有机水渍过渡）
+      // F2 画面四周约 6% 纯绢底留白边（仅作用于非建筑水面区域，柔和有机水渍过渡）
       float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
       float marginJitter = sin(vUv.x * 19.0 + vUv.y * 13.0) * 0.012 + cos(vUv.y * 23.0 - vUv.x * 11.0) * 0.008;
-      float borderMask = 1.0 - smoothstep(0.055, 0.115, edgeDist + marginJitter);
+      float borderMask = 1.0 - smoothstep(0.035, 0.095, edgeDist + marginJitter);
 
       vec3 rgb = baseColor.rgb;
       if (anyObj < 0.5) {
