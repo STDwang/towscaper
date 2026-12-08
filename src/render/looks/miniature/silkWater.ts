@@ -3,12 +3,15 @@ import * as THREE from 'three';
 export interface SilkWaterSystem {
   group: THREE.Group;
   update(elapsedTime: number): void;
+  impact(x: number, z: number, elapsedTime: number, strength?: number): void;
   setVisible(visible: boolean): void;
   dispose(): void;
 }
 
+const IMPACT_COUNT = 8;
+
 /**
- * F2 搭建模式专属「宋画淡染水面」（docs/06 第 3.5 节）：
+ * F2 搭建模式专属「宋画淡染水面」：
  * - 岛周围淡染石绿 #6E9C93，向外通过有机水渍柔边平滑褪成透明，露出底层绢本 #D8CBAA；
  * - 叠画马远《水图》风格鱼鳞网状墨线水纹（不透明度 25%，岛近密远疏，缓慢漂移）；
  * - 建筑倒影透过半透明水层以约 22% 淡色晕染显现，被水纹自然打断。
@@ -22,7 +25,11 @@ export function createSilkWaterSystem(): SilkWaterSystem {
     uWaterColor: { value: new THREE.Color('#6E9C93') },
     uWaterLight: { value: new THREE.Color('#9CC3A5') },
     uInkColor: { value: new THREE.Color('#23282B') },
+    uImpacts: {
+      value: Array.from({ length: IMPACT_COUNT }, () => new THREE.Vector4(0, 0, -100, 0)),
+    },
   };
+  let impactCursor = 0;
 
   const geo = new THREE.PlaneGeometry(180, 180, 1, 1);
   geo.rotateX(-Math.PI / 2);
@@ -44,6 +51,7 @@ export function createSilkWaterSystem(): SilkWaterSystem {
       uniform vec3 uWaterColor;
       uniform vec3 uWaterLight;
       uniform vec3 uInkColor;
+      uniform vec4 uImpacts[${IMPACT_COUNT}];
       varying vec3 vWorldPos;
 
       float hash21(vec2 p) {
@@ -100,9 +108,30 @@ export function createSilkWaterSystem(): SilkWaterSystem {
         float waveDensity = (1.0 - smoothstep(3.5, 13.5, organicR));
         float waveMask = clamp((w1 * 0.65 + w2 * 0.55) * waveDensity, 0.0, 1.0);
 
-        // 水纹为 25% 不透明度淡墨细线
+        // Construction impacts travel outward as damped, alternating wave crests.
+        float impactWave = 0.0;
+        float impactRim = 0.0;
+        for (int i = 0; i < ${IMPACT_COUNT}; i++) {
+          vec4 impact = uImpacts[i];
+          float age = uTime - impact.z;
+          if (age >= 0.0 && age < 4.0 && impact.w > 0.001) {
+            float radius = age * 2.7;
+            float distanceToImpact = length(xz - impact.xy);
+            float offset = distanceToImpact - radius;
+            float envelope = exp(-age * 0.9) * exp(-abs(offset) * 2.8);
+            float crest = sin(offset * 19.0) + sin(offset * 10.0) * 0.32;
+            impactWave += crest * envelope * impact.w;
+            impactRim += exp(-age * 0.78) * exp(-abs(offset) * 5.2) * impact.w;
+          }
+        }
+
+        // 水纹为淡墨细线，落块冲击以明暗交替的圆形波峰向外衰减。
         vec3 finalRgb = mix(waterRgb, uInkColor, waveMask * 0.28);
-        float finalAlpha = clamp(washAlpha * 0.76 + waveMask * 0.14, 0.0, 0.84);
+        float crestLight = max(clamp(impactWave * 0.55, 0.0, 0.55), impactRim * 0.35);
+        finalRgb = mix(finalRgb, uWaterLight, crestLight);
+        finalRgb = mix(finalRgb, uInkColor, clamp(-impactWave * 0.34, 0.0, 0.34));
+        float impactAlpha = max(min(abs(impactWave) * 0.52, 0.3), min(impactRim * 0.44, 0.36));
+        float finalAlpha = clamp(max(washAlpha * 0.76 + waveMask * 0.14, impactAlpha), 0.0, 0.84);
 
         if (finalAlpha < 0.005) discard;
         gl_FragColor = vec4(finalRgb, finalAlpha);
@@ -119,6 +148,11 @@ export function createSilkWaterSystem(): SilkWaterSystem {
     group,
     update(elapsedTime: number) {
       uniforms.uTime.value = elapsedTime;
+    },
+    impact(x: number, z: number, elapsedTime: number, strength = 1) {
+      const impact = uniforms.uImpacts.value[impactCursor];
+      impact.set(x, z, elapsedTime, strength);
+      impactCursor = (impactCursor + 1) % IMPACT_COUNT;
     },
     setVisible(visible: boolean) {
       group.visible = visible;

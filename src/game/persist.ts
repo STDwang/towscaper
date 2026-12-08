@@ -1,7 +1,9 @@
 import { coordKey, inBounds, type VoxelGrid } from './gridLogic';
+import { DEFAULT_INFINITE_GRID_CHUNKS, findQuadAtPoint } from './quadGrid';
 import { CANONICAL_PALETTE_IDS, type IrregularQuadGrid, type PaletteId, type VoxelData } from './types';
 
-export const ISLAND_SAVE_VERSION = 2 as const;
+export const ISLAND_SAVE_VERSION = 4 as const;
+const LEGACY_ISLAND_SAVE_VERSIONS = [2, 3] as const;
 export const DEFAULT_STORAGE_KEY = 'pocket_jiangnan_island_v2';
 
 const VALID_PALETTES = new Set<PaletteId>([
@@ -20,25 +22,52 @@ export interface StorageLike {
 export interface IslandSavePayload {
   version: typeof ISLAND_SAVE_VERSION;
   seed: number;
+  chunks: string[];
   /** 规范化升序排列的体素元组：[quadId, y, palette] */
   voxels: Array<[number, number, PaletteId]>;
 }
 
 export interface LoadedIsland {
+  version: (typeof LEGACY_ISLAND_SAVE_VERSIONS)[number] | typeof ISLAND_SAVE_VERSION;
   seed: number;
+  chunks: string[];
   voxels: VoxelGrid;
+}
+
+export function remapLegacyIsland(
+  loaded: LoadedIsland,
+  legacyGrid: IrregularQuadGrid,
+  currentGrid: IrregularQuadGrid,
+): VoxelGrid {
+  if (loaded.version === ISLAND_SAVE_VERSION) return loaded.voxels;
+
+  const remapped: VoxelGrid = new Map();
+  for (const voxel of loaded.voxels.values()) {
+    const oldQuad = legacyGrid.quads[voxel.quadId];
+    if (!oldQuad) continue;
+    const currentQuad = findQuadAtPoint(currentGrid, oldQuad.center.x, oldQuad.center.z);
+    if (!currentQuad) continue;
+    const migrated = { ...voxel, quadId: currentQuad.id };
+    remapped.set(coordKey(currentQuad.id, voxel.y), migrated);
+  }
+  return remapped;
 }
 
 /**
  * 将体素岛确定性序列化为紧凑文本（按 quadId, y 升序排列）。
  */
-export function serializeIsland(voxels: VoxelGrid, seed: number): string {
+export function serializeIsland(
+  voxels: VoxelGrid,
+  seed: number,
+  chunks: readonly string[] = DEFAULT_INFINITE_GRID_CHUNKS,
+): string {
   const list = Array.from(voxels.values()).sort((a, b) =>
     a.quadId !== b.quadId ? a.quadId - b.quadId : a.y - b.y,
   );
   const payload: IslandSavePayload = {
     version: ISLAND_SAVE_VERSION,
     seed: Math.trunc(seed),
+    chunks: [...chunks],
     voxels: list.map((v) => [v.quadId, v.y, v.palette]),
   };
   return JSON.stringify(payload);
@@ -59,8 +88,12 @@ export function deserializeIsland(text: string, grid?: IrregularQuadGrid): Loade
     throw new Error('无效的岛屿存档文本：根节点不是对象');
   }
 
-  const obj = parsed as Partial<IslandSavePayload>;
-  if (obj.version !== ISLAND_SAVE_VERSION) {
+  const obj = parsed as Partial<Omit<IslandSavePayload, 'version'>> & { version?: number };
+  if (
+    obj.version !== 2 &&
+    obj.version !== 3 &&
+    obj.version !== ISLAND_SAVE_VERSION
+  ) {
     throw new Error(`不支持的岛屿存档版本：${String(obj.version)}`);
   }
   if (typeof obj.seed !== 'number' || !Number.isFinite(obj.seed)) {
@@ -68,6 +101,24 @@ export function deserializeIsland(text: string, grid?: IrregularQuadGrid): Loade
   }
   if (!Array.isArray(obj.voxels)) {
     throw new Error('无效的岛屿存档：voxels 必须是数组');
+  }
+  const chunks: string[] = [];
+  if (obj.version === ISLAND_SAVE_VERSION) {
+    if (!Array.isArray(obj.chunks)) {
+      throw new Error('无效的岛屿存档：chunks 必须是数组');
+    }
+    for (const chunk of obj.chunks) {
+      if (typeof chunk !== 'string' || !/^-?\d+,-?\d+$/.test(chunk)) {
+        throw new Error('无效的岛屿存档：chunk 坐标格式错误');
+      }
+      const [x, z] = chunk.split(',').map(Number);
+      if (!Number.isSafeInteger(x) || !Number.isSafeInteger(z)) {
+        throw new Error('无效的岛屿存档：chunk 坐标超出范围');
+      }
+      chunks.push(chunk);
+    }
+  } else {
+    chunks.push(...DEFAULT_INFINITE_GRID_CHUNKS);
   }
 
   const voxels: VoxelGrid = new Map();
@@ -100,7 +151,9 @@ export function deserializeIsland(text: string, grid?: IrregularQuadGrid): Loade
   }
 
   return {
+    version: obj.version,
     seed: Math.trunc(obj.seed),
+    chunks,
     voxels,
   };
 }
@@ -124,11 +177,12 @@ export function saveIslandToStorage(
   seed: number,
   storage?: StorageLike | null,
   key = DEFAULT_STORAGE_KEY,
+  chunks: readonly string[] = DEFAULT_INFINITE_GRID_CHUNKS,
 ): boolean {
   const target = storage === undefined ? resolveDefaultStorage() : storage;
   if (!target) return false;
   try {
-    target.setItem(key, serializeIsland(voxels, seed));
+    target.setItem(key, serializeIsland(voxels, seed, chunks));
     return true;
   } catch {
     return false;

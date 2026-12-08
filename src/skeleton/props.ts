@@ -1,6 +1,5 @@
 import { PLINTH_HEIGHT } from './constants';
 import { hashChance, hashFloat } from './hash';
-import { roofHeightAt } from './roofField';
 import type { Skeleton, Vec3 } from './types';
 
 export type LifePropKind =
@@ -11,8 +10,7 @@ export type LifePropKind =
   | 'boat'
   | 'water_jar'
   | 'drying_rack'
-  | 'bench'
-  | 'ridge_egret';
+  | 'bench';
 
 export interface LifeProp {
   kind: LifePropKind;
@@ -38,8 +36,8 @@ function cornerKey(p: Vec3): string {
 /**
  * B8 生活细节确定性生成器（docs/05 第 4.6 节、docs/06 第 8 节）：
  * - 全部由确定性哈希驱动，严禁 Math.random()；
- * - 7 类小物：连续石栏杆、天井院必有小树与空台基盆栽/小树、河埠头石灯、河埠头外侧乌篷小船、
- *   临街墙根水缸/晾衣杆/木条凳、屋脊栖息白鹭（全岛 1–3 只）；
+ * - 8 类静态小物：连续石栏杆、天井院必有小树与空台基盆栽/小树、河埠头石灯、河埠头外侧乌篷小船、
+ *   临街墙根水缸/晾衣杆/木条凳。动态麻雀由渲染引擎管理；
  * - 每件小物均精确落位在承托面（台基顶面 / 露台面 / 水面 / 屋脊高度）上，杜绝悬空。
  */
 export function evaluateLifeProps(skeleton: Skeleton, seed = 20260417): LifeProp[] {
@@ -278,46 +276,6 @@ export function evaluateLifeProps(skeleton: Skeleton, seed = 20260417): LifeProp
       scale: 0.92 + hashFloat(wall.id, 3, seed, 852) * 0.14,
       variant: Math.floor(hashFloat(wall.id, 4, seed, 853) * 3),
     });
-  }
-
-  // 6) 屋脊栖息白鹭：全岛 1 到 3 只，落在真实屋脊高度上
-  const ridgeRoofs = skeleton.roofs.filter(
-    (r) => r.pClass !== 'P4' && r.ridge !== null,
-  );
-  if (ridgeRoofs.length > 0) {
-    const targetCount = Math.min(
-      ridgeRoofs.length,
-      1 + Math.floor(hashFloat(ridgeRoofs.length, 9, seed, 860) * 3),
-    );
-    // 按确定性哈希对候选屋面排序，取前 targetCount 个
-    const ranked = ridgeRoofs
-      .map((r) => ({
-        roof: r,
-        score: hashFloat(r.id, r.level, seed, 861),
-      }))
-      .sort((a, b) => a.score - b.score);
-
-    for (let i = 0; i < targetCount; i++) {
-      const r = ranked[i].roof;
-      const [ra, rb] = r.ridge!;
-      const t = 0.25 + hashFloat(r.id, i, seed, 862) * 0.5;
-      const ex = ra.x + (rb.x - ra.x) * t;
-      const ez = ra.z + (rb.z - ra.z) * t;
-      const ey = roofHeightAt(r, ex, ez) + 0.012;
-      const rdx = rb.x - ra.x;
-      const rdz = rb.z - ra.z;
-      const rlen = Math.hypot(rdx, rdz) || 1;
-      // 垂直于屋脊望向水面
-      const flip = hashChance(r.id, i, seed, 0.5, 863) ? 1 : -1;
-      props.push({
-        kind: 'ridge_egret',
-        pos: { x: ex, y: ey, z: ez },
-        supportY: ey,
-        dir: { x: (-rdz / rlen) * flip, y: 0, z: (rdx / rlen) * flip },
-        scale: 0.95 + hashFloat(r.id, i, seed, 864) * 0.12,
-        variant: i % 2,
-      });
-    }
   }
 
   return props;

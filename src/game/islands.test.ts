@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { evaluateSkeleton } from '../skeleton/evaluate';
 import { createV2DemoIsland, createV2Grid, createV2RandomIsland } from './islands';
 
-test('createV2Grid: 生成 6 环大网格（>= 300 格且邻接对称）', () => {
+test('createV2Grid: starts with a large connected canvas with symmetric adjacency', () => {
   const grid = createV2Grid(202605);
-  assert.ok(grid.quads.length >= 300, `expected >= 300 quads for 6 rings, got ${grid.quads.length}`);
+  assert.equal(grid.quads.length, 9 * 16 * 16);
 
   for (const q of grid.quads) {
     assert.ok(q.area > 0.2);

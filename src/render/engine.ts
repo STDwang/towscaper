@@ -14,17 +14,24 @@ import {
   createV2Grid,
   createV2RandomIsland,
   V2_DEFAULT_SEED,
+  V2_GRID_RINGS,
+  V2_LEGACY_GRID_RINGS,
 } from '../game/islands';
 import {
   deserializeIsland,
   loadIslandFromStorage,
+  remapLegacyIsland,
   saveIslandToStorage,
   serializeIsland,
 } from '../game/persist';
-import { findQuadAtPoint } from '../game/quadGrid';
+import {
+  ensureInfiniteGridAround,
+  findQuadAtPoint,
+  generateIrregularQuadGrid,
+  getInfiniteGridChunkKeys,
+} from '../game/quadGrid';
 import {
   DEFAULT_PALETTE_ID,
-  type AtmosphereMode,
   type ChimneySpot,
   type IrregularQuadGrid,
   type PaletteId,
@@ -35,6 +42,7 @@ import {
 } from '../game/types';
 import { PLINTH_HEIGHT, levelBottomY, levelTopY } from '../skeleton/constants';
 import { SkeletonSession, type EditOp } from '../skeleton/incremental';
+import { roofWorldYAt } from '../skeleton/roofField';
 import type { Skeleton } from '../skeleton/types';
 import {
   buildMiniatureLook,
@@ -54,7 +62,7 @@ import { InkLinePass } from './looks/miniature/inkLinePass';
 import { createSilkWaterSystem, type SilkWaterSystem } from './looks/miniature/silkWater';
 import { createMaterialLibrary, type JiangnanMaterialLibrary } from './looks/miniature/materials';
 import {
-  buildEgret,
+  buildSparrow,
   createSharedGeometries,
   type SharedGeometries,
 } from './looks/miniature/quadBuilders';
@@ -65,16 +73,10 @@ import {
   type RippledWaterSystem,
 } from './env/skyAndWater';
 import { createProceduralTextures, type ProceduralTextures } from './looks/miniature/textures';
-import { createCineWater, type CineWaterSystem } from './env/cineWater';
-import { installHeightFog } from './env/fogChunks';
-import { createFogLayers, type FogLayersSystem } from './env/fogLayers';
-import { createOvercastLightingRig, type OvercastLightingRig } from './env/overcastLighting';
-import { createCinePostPipeline, type CinePostPipeline } from './post/cinePost';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import {
   CAMERA_LIMITS,
   CameraResetAnimator,
-  clampPanTarget,
   computeIslandBounds,
   computeResetCameraPose,
   type IslandBounds,
@@ -82,7 +84,6 @@ import {
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
 import { getGalleryFixtureById } from '../skeleton/galleryFixtures';
-import { createS1SliceScene, type S1SliceScene } from '../tour/s1SliceScene';
 
 interface VoxelCoord {
   quadId: number;
@@ -116,7 +117,6 @@ export interface EngineStats {
   canRedo: boolean;
   undoCount: number;
   redoCount: number;
-  viewMode: 'build' | 'tour';
 }
 
 export interface EngineCallbacks {
@@ -161,15 +161,32 @@ interface FloatingRiverLantern {
   driftRadius: number;
 }
 
-interface SoaringEgret {
+interface Sparrow {
   group: THREE.Group;
-  wingL: THREE.Mesh;
-  wingR: THREE.Mesh;
+  wingL: THREE.Group;
+  wingR: THREE.Group;
   radiusX: number;
   radiusZ: number;
   baseY: number;
   speed: number;
   phase: number;
+  index: number;
+  state: 'flying' | 'landing' | 'perched' | 'takeoff';
+  stateTime: number;
+  stateDuration: number;
+  transitionStart: THREE.Vector3;
+  transitionControlA: THREE.Vector3;
+  transitionControlB: THREE.Vector3;
+  transitionEnd: THREE.Vector3;
+  orbitTarget: THREE.Vector3;
+  perch: SparrowPerch | null;
+}
+
+interface SparrowPerch {
+  key: string;
+  roofId: number;
+  position: THREE.Vector3;
+  heading: number;
 }
 
 interface SmokePuff {
@@ -202,7 +219,7 @@ const RAIN_COUNT = 165;
 const RIPPLE_POOL_SIZE = 22;
 const SKY_LANTERN_COUNT = 22;
 const RIVER_LANTERN_COUNT = 14;
-const EGRET_COUNT = 5;
+const SPARROW_COUNT = 4;
 const NIGHT_LIGHT_COUNT = 6;
 const SMOKE_PUFFS_PER_CHIMNEY = 3;
 
@@ -212,9 +229,6 @@ export class JiangnanEngine {
   private rand: RandomSource;
   private manualClock: boolean;
   private detachCaptureBridge: () => void = () => {};
-  private viewMode: 'build' | 'tour' = 'build';
-  private activeShot: string | null = null;
-  private s1Slice: S1SliceScene | null = null;
   private lastFrameMs = 0;
   private audio = new JiangnanAudio();
 
@@ -235,16 +249,12 @@ export class JiangnanEngine {
     radiusXZ: 4,
   };
 
-  // GPU-only Post-Processing Pipeline (Build) & Cinema Pipeline (Tour T1.1/T1.2/T1.3)
+  // GPU-only post-processing pipeline for the build view
   private composer: EffectComposer | null = null;
   private inkLinePass: InkLinePass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private tiltShiftPass: ShaderPass | null = null;
-  private cinePost: CinePostPipeline | null = null;
   private buildEnvTexture: THREE.Texture;
-  private overcastLighting: OvercastLightingRig;
-  private fogLayers: FogLayersSystem;
-  private cineWater: CineWaterSystem;
   private imageryFlags = {
     rain: true,
     ripples: true,
@@ -265,7 +275,7 @@ export class JiangnanEngine {
   private rimLight: THREE.DirectionalLight;
   private nightLights: THREE.PointLight[] = [];
 
-  // Ink-Wash Sky Dome, Rippled Water & Fog (Tour/Legacy) + Silk Water (Build F2)
+  // Procedural sky and water effects for the build view
   private skyDome: InkSkyDome;
   private waterSystem: RippledWaterSystem;
   private silkWater: SilkWaterSystem;
@@ -285,8 +295,9 @@ export class JiangnanEngine {
   private riverLanternRoot = new THREE.Group();
   private riverLanterns: FloatingRiverLantern[] = [];
 
-  private egretRoot = new THREE.Group();
-  private egrets: SoaringEgret[] = [];
+  private sparrowRoot = new THREE.Group();
+  private sparrows: Sparrow[] = [];
+  private sparrowPerches: SparrowPerch[] = [];
 
   private smokeRoot = new THREE.Group();
   private smokePuffs: SmokePuff[] = [];
@@ -303,12 +314,9 @@ export class JiangnanEngine {
   private history = new VoxelHistory(256);
   private skeletonSession!: SkeletonSession;
   private miniatureLook: MiniatureLookHandle | null = null;
-  private savedBuildCamera: { pos: THREE.Vector3; target: THREE.Vector3; fov: number } | null =
-    null;
   private unlockedWonders = new Set<WonderId>();
   private palette: PaletteId = DEFAULT_PALETTE_ID;
   private toolMode: ToolMode = 'build';
-  private atmosphere: AtmosphereMode = 'rain';
   private nightFactor = 0;
   private photoMode = false;
 
@@ -351,16 +359,13 @@ export class JiangnanEngine {
 
     this.isSoftwareGl = this.detectSoftwareGl();
 
-    // T1.2：在任何材质编译前安装全局贴水高度雾补丁（与 FogExp2 密度绑定）
-    installHeightFog();
-
     // 1. Renderer — Cinema-grade miniature pipeline
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // F2：搭建模式关闭色调映射，矿物颜料按色板原值输出（入画模式切回 AgX）
+    // Keep mineral pigments aligned with their palette colors.
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
@@ -387,28 +392,15 @@ export class JiangnanEngine {
     this.scene.environmentIntensity = 0.36;
     pmrem.dispose();
 
-    // T1.1 Tour 模式阴天光照系统（Poly Haven CC0 阴天 HDRI + 极柔弱冷光）
-    this.overcastLighting = createOvercastLightingRig(this.renderer, this.isSoftwareGl);
-    this.scene.add(this.overcastLighting.group);
-    this.ready = this.overcastLighting.ready;
+    this.ready = Promise.resolve();
 
-    // T1.2 雾四层（距离雾 + 贴水高度雾 + 流动雾团 + 远景水墨剪影）与 T1.3 半分辨率平面反射水面
-    this.fogLayers = createFogLayers();
-    this.scene.add(this.fogLayers.group);
-    this.cineWater = createCineWater(w, h);
-    this.scene.add(this.cineWater.mesh);
-
-    // 3. Telephoto Miniature Camera (FOV = 30, 适配 6 环 470 格素模水乡俯视全景)
-    this.camera = new THREE.PerspectiveCamera(30, w / h, 0.5, 220);
+    // Wide build canvas with no island-boundary pan clamp
+    this.camera = new THREE.PerspectiveCamera(30, w / h, 0.5, 1000);
     this.camera.position.set(12.6, 10.2, 7.6);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0.0, 1.0, 0.0);
-    // B7 相机规格（docs/05 第 6.3 节）：
-    // - 左键/单指旋转带阻尼（0.14 在 60fps 下松手 0.4s 内停稳）
-    // - 中键/双指平移（水平面平移，由 islandBounds 外扩 4 单位限位）
-    // - 滚轮/双指捏合向指针位置缩放（距离 6..40）
-    // - 俯仰角限制在 18°..72°（不钻水下、不完全俯视）
+    // Left drag rotates, middle drag/two-finger drag pans, and wheel/pinch zooms.
     this.controls.enableDamping = !this.manualClock && !this.isSoftwareGl;
     this.controls.dampingFactor = CAMERA_LIMITS.dampingFactor;
     this.controls.minPolarAngle = CAMERA_LIMITS.minPolarRad;
@@ -433,12 +425,7 @@ export class JiangnanEngine {
     this.controls.addEventListener('start', () => {
       this.cameraResetAnim.cancel();
     });
-    if (this.activeShot === 'S1' && this.s1Slice) {
-      this.s1Slice.update(this.elapsedTime, this.camera.position);
-      this.s1Slice.applyCamera(this.camera, this.elapsedTime);
-    } else {
-      this.controls.update();
-    }
+    this.controls.update();
 
     // 4. Procedural Textures, Materials & Shared Geometries
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -462,6 +449,7 @@ export class JiangnanEngine {
     this.keyLight.shadow.normalBias = 0.02;
     this.keyLight.shadow.radius = 2.6;
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
     this.hemiLight = new THREE.HemisphereLight(0xe8f1f5, 0x5a737a, 0.72);
     this.hemiLight.position.set(0, 22, 0);
@@ -490,7 +478,7 @@ export class JiangnanEngine {
     this.silkWater = createSilkWaterSystem();
     this.scene.add(this.silkWater.group);
 
-    // 7. 生成新版 6 环 470 格不规则四边形水乡网格
+    // 7. Generate the broad procedural build canvas.
     this.quadGrid = createV2Grid(V2_DEFAULT_SEED);
     this.islandSeed = V2_DEFAULT_SEED;
     this.rebuildSubtleWaterGrid();
@@ -512,8 +500,8 @@ export class JiangnanEngine {
     this.proxyGroup.visible = false;
     this.scene.add(this.proxyGroup);
 
-    // 8. Pooled Expanding Water Ripples（B6 搭建模式使用墨线水纹，入画模式保持冷白）
-    const rippleGeo = new THREE.RingGeometry(0.18, 0.212, 32);
+    // 8. Pooled expanding water ripples.
+    const rippleGeo = new THREE.RingGeometry(0.18, 0.196, 32);
     rippleGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
       const mat = new THREE.MeshBasicMaterial({
@@ -562,33 +550,48 @@ export class JiangnanEngine {
     this.initSkyLanterns();
     this.scene.add(this.skyLanternRoot);
 
-    // 11. Floating Night River Lanterns (河灯) & Soaring White Egrets (白鹭) & Chimney Smoke
-    this.initEgrets();
-    this.scene.add(this.egretRoot);
+    // 11. Floating Night River Lanterns (河灯), sparrows and chimney smoke.
+    this.initSparrows();
+    this.scene.add(this.sparrowRoot);
     this.scene.add(this.riverLanternRoot);
     this.scene.add(this.smokeRoot);
 
-    // 12. 加载本地存档（非采样模式）或新版 v2 470 格素模演示岛
+    // 12. Load the local build or the starter island.
     let initialVoxels: VoxelGrid | null = null;
+    let migratedLegacySave = false;
     if (!capture) {
       const saved = loadIslandFromStorage();
       if (saved) {
-        if (saved.seed !== this.islandSeed) {
-          this.islandSeed = saved.seed;
-          this.quadGrid = createV2Grid(saved.seed);
-          this.rebuildSubtleWaterGrid();
-          this.rebuildWaterPickPlane();
-        }
+        migratedLegacySave = saved.version !== 4;
+        this.islandSeed = saved.seed;
+        this.quadGrid = createV2Grid(
+          saved.seed,
+          saved.version === 4 ? saved.chunks : undefined,
+        );
+        this.rebuildSubtleWaterGrid();
+        this.rebuildWaterPickPlane();
         const filtered: VoxelGrid = new Map();
-        for (const [key, voxel] of saved.voxels.entries()) {
+        const loadedVoxels =
+          saved.version !== 4
+            ? remapLegacyIsland(
+                saved,
+                generateIrregularQuadGrid(
+                  saved.seed,
+                  saved.version === 2 ? V2_LEGACY_GRID_RINGS : V2_GRID_RINGS,
+                ),
+                this.quadGrid,
+              )
+            : saved.voxels;
+        for (const voxel of loadedVoxels.values()) {
           if (this.inV2Bounds(voxel.quadId, voxel.y)) {
-            filtered.set(key, voxel);
+            filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
           }
         }
         initialVoxels = filtered;
       }
     }
     this.loadIsland(initialVoxels ?? createV2DemoIsland(this.quadGrid), false);
+    if (migratedLegacySave) this.persistCurrentIsland();
 
     // 13. GPU-Only Post-Processing (UnrealBloomPass for Night + Tilt-Shift Vignette + OutputPass)
     if (!this.isSoftwareGl) {
@@ -638,7 +641,7 @@ export class JiangnanEngine {
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
 
-    // F1：搭建模式专属三级墨线后处理通道（1.5x 法线/类别/深度缓冲，入画模式不经过此管线）
+    // Multi-pass ink outlines for the building view.
     this.inkLinePass = new InkLinePass(this.scene, this.camera, this.worldGroup, w, h);
     this.composer.addPass(this.inkLinePass);
 
@@ -726,20 +729,32 @@ export class JiangnanEngine {
     }
   }
 
-  private initEgrets(): void {
-    for (let i = 0; i < EGRET_COUNT; i++) {
-      const { group, wingL, wingR } = buildEgret(this.geos, this.materials);
-      this.egretRoot.add(group);
-      this.egrets.push({
+  private initSparrows(): void {
+    for (let i = 0; i < SPARROW_COUNT; i++) {
+      const { group, wingL, wingR } = buildSparrow(this.geos, this.materials);
+      group.scale.setScalar(1.7);
+      this.sparrowRoot.add(group);
+      const sparrow: Sparrow = {
         group,
         wingL,
         wingR,
-        radiusX: 3.4 + i * 0.82,
-        radiusZ: 2.9 + i * 0.74,
-        baseY: 3.6 + (i % 3) * 0.72,
-        speed: 0.22 + (i % 3) * 0.045,
-        phase: i * 1.35,
-      });
+        radiusX: 3.4 + i * 0.26,
+        radiusZ: 3.0 + i * 0.22,
+        baseY: 4.0 + (i % 2) * 0.35,
+        speed: 0.26 + this.rand() * 0.13,
+        phase: this.rand() * Math.PI * 2,
+        index: i,
+        state: 'flying',
+        stateTime: this.rand() * 3.2,
+        stateDuration: 7 + this.rand() * 8,
+        transitionStart: new THREE.Vector3(),
+        transitionControlA: new THREE.Vector3(),
+        transitionControlB: new THREE.Vector3(),
+        transitionEnd: new THREE.Vector3(),
+        orbitTarget: new THREE.Vector3(),
+        perch: null,
+      };
+      this.sparrows.push(sparrow);
     }
   }
 
@@ -865,9 +880,34 @@ export class JiangnanEngine {
     this.scene.add(this.waterPickPlane);
   }
 
+  private extendCanvasToCamera(): void {
+    const target = this.controls.target;
+    const distance = this.camera.position.distanceTo(target);
+    if (
+      !ensureInfiniteGridAround(
+        this.quadGrid,
+        target.x,
+        target.z,
+        Math.max(14, distance * 0.9 + 8),
+      )
+    ) {
+      return;
+    }
+
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.loadIsland(this.grid, false);
+  }
+
   private persistCurrentIsland(): void {
     if (isCaptureMode()) return;
-    saveIslandToStorage(this.grid, this.islandSeed);
+    saveIslandToStorage(
+      this.grid,
+      this.islandSeed,
+      undefined,
+      undefined,
+      getInfiniteGridChunkKeys(this.quadGrid),
+    );
   }
 
   private emitStats(unlockedList = Array.from(this.unlockedWonders)): void {
@@ -878,7 +918,6 @@ export class JiangnanEngine {
       canRedo: this.history.canRedo,
       undoCount: this.history.undoCount,
       redoCount: this.history.redoCount,
-      viewMode: this.viewMode,
     });
   }
 
@@ -993,11 +1032,233 @@ export class JiangnanEngine {
     r.age = 0;
     r.duration = duration;
     r.maxScale = maxScale;
-    r.mat.color.set(this.viewMode === 'tour' ? '#F8F6F0' : '#2B4243');
+    r.mat.color.set('#2B4243');
     r.mesh.position.set(wx, 0.024, wz);
     r.mesh.scale.setScalar(0.35);
     r.mat.opacity = 0.65;
     r.mesh.visible = true;
+  }
+
+  private spawnWaterImpact(wx: number, wz: number, strength = 1): void {
+    this.silkWater.impact(wx, wz, this.elapsedTime, strength);
+    this.spawnRipple(wx, wz, 6.2 * strength, 1.25);
+  }
+
+  private rebuildSparrowPerches(skeleton: Skeleton): void {
+    this.sparrowPerches = [];
+    for (const roof of skeleton.roofs) {
+      if (roof.pClass === 'P4') continue;
+      const eaves = roof.edges?.filter((edge) => edge.kind === 'eave') ?? [];
+      for (let edgeIndex = 0; edgeIndex < eaves.length; edgeIndex++) {
+        const edge = eaves[edgeIndex];
+        const dx = edge.b.x - edge.a.x;
+        const dz = edge.b.z - edge.a.z;
+        if (Math.hypot(dx, dz) < 0.36) continue;
+        for (const [slot, t] of [0.32, 0.68].entries()) {
+          const x = edge.a.x + dx * t;
+          const z = edge.a.z + dz * t;
+          this.sparrowPerches.push({
+            key: `${roof.id}:${edgeIndex}:${slot}`,
+            roofId: roof.id,
+            position: new THREE.Vector3(x, roofWorldYAt(roof, x, z) + 0.015, z),
+            heading: Math.atan2(dx, dz),
+          });
+        }
+      }
+    }
+
+    for (const sparrow of this.sparrows) {
+      if (!sparrow.perch) continue;
+      const updated = this.sparrowPerches.find((perch) => perch.key === sparrow.perch?.key);
+      if (updated) sparrow.perch = updated;
+      else this.beginSparrowTakeoff(sparrow);
+    }
+  }
+
+  private chooseSparrowPerch(sparrow: Sparrow): SparrowPerch | null {
+    if (this.sparrowPerches.length === 0) return null;
+    const start = Math.floor(this.rand() * this.sparrowPerches.length);
+    for (let offset = 0; offset < this.sparrowPerches.length; offset++) {
+      const perch = this.sparrowPerches[(start + offset) % this.sparrowPerches.length];
+      const occupied = this.sparrows.some((other) =>
+        other !== sparrow &&
+        other.perch !== null &&
+        other.perch.position.distanceToSquared(perch.position) < 0.55 * 0.55,
+      );
+      if (!occupied) return perch;
+    }
+    return null;
+  }
+
+  private beginSparrowLanding(sparrow: Sparrow, perch: SparrowPerch): void {
+    sparrow.state = 'landing';
+    sparrow.stateTime = 0;
+    sparrow.stateDuration = 0.72 + this.rand() * 0.42;
+    sparrow.transitionStart.copy(sparrow.group.position);
+    sparrow.transitionEnd.copy(perch.position);
+    sparrow.transitionEnd.y += 0.085;
+
+    const angle = this.elapsedTime * sparrow.speed + sparrow.phase;
+    const vx = -Math.sin(angle) * sparrow.radiusX;
+    const vz = Math.cos(angle) * sparrow.radiusZ;
+    const speed = Math.hypot(vx, vz) || 1;
+    sparrow.transitionControlA
+      .copy(sparrow.transitionStart)
+      .add(new THREE.Vector3((vx / speed) * 0.42, 0.28, (vz / speed) * 0.42));
+    sparrow.transitionControlB
+      .copy(sparrow.transitionEnd)
+      .add(new THREE.Vector3((-vx / speed) * 0.16, 0.16, (-vz / speed) * 0.16));
+    sparrow.perch = perch;
+  }
+
+  private beginSparrowTakeoff(sparrow: Sparrow): void {
+    if (sparrow.state === 'flying' || sparrow.state === 'takeoff') return;
+    sparrow.state = 'takeoff';
+    sparrow.stateTime = 0;
+    sparrow.stateDuration = 0.58 + this.rand() * 0.34;
+    sparrow.transitionStart.copy(sparrow.group.position);
+    this.getSparrowOrbitTarget(sparrow, sparrow.transitionEnd);
+    sparrow.transitionEnd.y += 0.16;
+
+    const heading = sparrow.perch?.heading ?? sparrow.group.rotation.y;
+    const direction = this.rand() < 0.5 ? 1 : -1;
+    const dx = Math.sin(heading) * direction;
+    const dz = Math.cos(heading) * direction;
+    sparrow.transitionControlA
+      .copy(sparrow.transitionStart)
+      .add(new THREE.Vector3(dx * 0.18, 0.34, dz * 0.18));
+    sparrow.transitionControlB
+      .copy(sparrow.transitionEnd)
+      .add(new THREE.Vector3(-dx * 0.24, 0.22, -dz * 0.24));
+    sparrow.perch = null;
+  }
+
+  private disturbSparrowsNearEdit(quadId: number, y: number): void {
+    const quad = this.quadGrid.quads[quadId];
+    if (!quad) return;
+    const [floorY, roofY] = voxelLayerYRange(y);
+    const editY = (floorY + roofY) * 0.5;
+    for (const sparrow of this.sparrows) {
+      if (!sparrow.perch || (sparrow.state !== 'perched' && sparrow.state !== 'landing')) continue;
+      const dx = sparrow.perch.position.x - quad.center.x;
+      const dz = sparrow.perch.position.z - quad.center.z;
+      if (
+        Math.hypot(dx, dz) <= 1.8 &&
+        Math.abs(sparrow.perch.position.y - editY) <= 2.4
+      ) {
+        this.beginSparrowTakeoff(sparrow);
+      }
+    }
+  }
+
+  private getSparrowOrbitTarget(sparrow: Sparrow, target: THREE.Vector3): void {
+    const radius = this.islandBounds.radiusXZ;
+    sparrow.radiusX = Math.max(2.4, radius * 0.76) + sparrow.index * 0.18;
+    sparrow.radiusZ = Math.max(2.2, radius * 0.72) + sparrow.index * 0.16;
+    sparrow.baseY = Math.max(3.2, Math.min(this.islandBounds.maxY + 0.9, 6.0)) +
+      (sparrow.index % 2) * 0.2;
+    const angle = this.elapsedTime * sparrow.speed + sparrow.phase;
+    target.set(
+      this.islandBounds.centerX + Math.cos(angle) * sparrow.radiusX +
+        Math.sin(angle * 1.7 + sparrow.phase) * 0.13,
+      sparrow.baseY + Math.sin(angle * 2.1 + sparrow.phase) * 0.18,
+      this.islandBounds.centerZ + Math.sin(angle) * sparrow.radiusZ +
+        Math.cos(angle * 1.4 + sparrow.phase) * 0.12,
+    );
+  }
+
+  private sampleSparrowTransition(sparrow: Sparrow, progress: number): void {
+    const p0 = sparrow.transitionStart;
+    const p1 = sparrow.transitionControlA;
+    const p2 = sparrow.transitionControlB;
+    const p3 = sparrow.transitionEnd;
+    const u = 1 - progress;
+    sparrow.group.position.set(
+      u * u * u * p0.x + 3 * u * u * progress * p1.x +
+        3 * u * progress * progress * p2.x + progress * progress * progress * p3.x,
+      u * u * u * p0.y + 3 * u * u * progress * p1.y +
+        3 * u * progress * progress * p2.y + progress * progress * progress * p3.y,
+      u * u * u * p0.z + 3 * u * u * progress * p1.z +
+        3 * u * progress * progress * p2.z + progress * progress * progress * p3.z,
+    );
+    sparrow.orbitTarget.set(
+      3 * u * u * (p1.x - p0.x) + 6 * u * progress * (p2.x - p1.x) +
+        3 * progress * progress * (p3.x - p2.x),
+      3 * u * u * (p1.y - p0.y) + 6 * u * progress * (p2.y - p1.y) +
+        3 * progress * progress * (p3.y - p2.y),
+      3 * u * u * (p1.z - p0.z) + 6 * u * progress * (p2.z - p1.z) +
+        3 * progress * progress * (p3.z - p2.z),
+    );
+    const velocity = sparrow.orbitTarget;
+    sparrow.group.rotation.y = Math.atan2(velocity.x, velocity.z);
+    sparrow.group.rotation.x = -Math.atan2(
+      velocity.y,
+      Math.hypot(velocity.x, velocity.z),
+    );
+    sparrow.group.rotation.z = Math.sin(progress * Math.PI) * 0.12;
+  }
+
+  private updateSparrows(dt: number): void {
+    for (const sparrow of this.sparrows) {
+      sparrow.stateTime += dt;
+      this.getSparrowOrbitTarget(sparrow, sparrow.orbitTarget);
+
+      if (sparrow.state === 'flying' && sparrow.stateTime >= sparrow.stateDuration) {
+        const perch = this.chooseSparrowPerch(sparrow);
+        if (perch) this.beginSparrowLanding(sparrow, perch);
+        else {
+          sparrow.stateTime = 0;
+          sparrow.stateDuration = 2.5 + this.rand() * 4.5;
+        }
+      }
+
+      let flapStrength = 1;
+      if (sparrow.state === 'flying') {
+        const angle = this.elapsedTime * sparrow.speed + sparrow.phase;
+        sparrow.group.position.copy(sparrow.orbitTarget);
+        const vx = -Math.sin(angle) * sparrow.radiusX;
+        const vz = Math.cos(angle) * sparrow.radiusZ;
+        sparrow.group.rotation.y = Math.atan2(vx, vz);
+        sparrow.group.rotation.x = Math.sin(angle * 2 + sparrow.phase) * 0.05;
+        sparrow.group.rotation.z = Math.sin(angle + sparrow.phase) * 0.12;
+      } else if (sparrow.state === 'landing') {
+        const progress = Math.min(1, sparrow.stateTime / sparrow.stateDuration);
+        const eased = progress * progress * (3 - 2 * progress);
+        this.sampleSparrowTransition(sparrow, eased);
+        flapStrength = 0.3 + (1 - progress) * 0.7;
+        if (progress >= 1) {
+          sparrow.state = 'perched';
+          sparrow.stateTime = 0;
+          sparrow.stateDuration = 3.2 + this.rand() * 7.5;
+          sparrow.group.rotation.set(0, sparrow.perch?.heading ?? 0, 0);
+        }
+      } else if (sparrow.state === 'perched' && sparrow.perch) {
+        sparrow.group.position.copy(sparrow.perch.position);
+        sparrow.group.position.y += 0.085 + Math.sin(this.elapsedTime * 2.4 + sparrow.phase) * 0.004;
+        sparrow.group.rotation.set(
+          Math.sin(this.elapsedTime * 1.7 + sparrow.phase) * 0.025,
+          sparrow.perch.heading,
+          0,
+        );
+        sparrow.wingL.rotation.z = 0.92;
+        sparrow.wingR.rotation.z = -0.92;
+        if (sparrow.stateTime >= sparrow.stateDuration) this.beginSparrowTakeoff(sparrow);
+      } else if (sparrow.state === 'takeoff') {
+        const progress = Math.min(1, sparrow.stateTime / sparrow.stateDuration);
+        this.sampleSparrowTransition(sparrow, progress * progress * (3 - 2 * progress));
+        if (progress >= 1) {
+          sparrow.state = 'flying';
+          sparrow.stateTime = 0;
+          sparrow.stateDuration = 6.5 + this.rand() * 9.5;
+        }
+      }
+
+      if (sparrow.state !== 'perched') {
+        const flap = Math.sin(this.elapsedTime * 16.5 + sparrow.phase) * 0.48 * flapStrength;
+        sparrow.wingL.rotation.z = flap;
+        sparrow.wingR.rotation.z = -flap;
+      }
+    }
   }
 
   private extractWondersFromSkeleton(skeleton: Skeleton): Set<WonderId> {
@@ -1042,6 +1303,7 @@ export class JiangnanEngine {
 
     // 2. 构建新版 v2 素模外观（按材质合并缓冲，携带 B6 逐块落墨/邻居微弹与 B8 确定性生活细节）
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
+    this.rebuildSparrowPerches(skeleton);
     this.pruneCellAnims();
     this.miniatureLook = buildMiniatureLook(skeleton, this.cellAnims, this.islandSeed);
     this.worldGroup.add(this.miniatureLook.group);
@@ -1082,16 +1344,6 @@ export class JiangnanEngine {
       }
     }
     this.rebuildSmokePuffs(chimneys);
-
-    // 6. 更新岸线深色湿痕距离场（取所有第 0 层台基中心）
-    const shoreFootprints: Array<{ x: number; z: number }> = [];
-    for (const plinth of skeleton.plinths) {
-      const q = this.quadGrid.quads[plinth.quadId];
-      if (q) {
-        shoreFootprints.push({ x: q.center.x, z: q.center.z });
-      }
-    }
-    this.cineWater.updateShoreMask(shoreFootprints);
 
     // 7. 统计奇观解锁并通知 HUD
     const activeWonders = this.extractWondersFromSkeleton(skeleton);
@@ -1162,9 +1414,11 @@ export class JiangnanEngine {
     if (!delta) return false;
     const ops: EditOp[] = [];
     for (const v of delta.removed) {
+      this.disturbSparrowsNearEdit(v.quadId, v.y);
       ops.push({ type: 'remove', quadId: v.quadId, y: v.y });
     }
     for (const v of delta.added) {
+      this.disturbSparrowsNearEdit(v.quadId, v.y);
       ops.push({
         type: 'add',
         quadId: v.quadId,
@@ -1185,9 +1439,11 @@ export class JiangnanEngine {
     if (!delta) return false;
     const ops: EditOp[] = [];
     for (const v of delta.removed) {
+      this.disturbSparrowsNearEdit(v.quadId, v.y);
       ops.push({ type: 'remove', quadId: v.quadId, y: v.y });
     }
     for (const v of delta.added) {
+      this.disturbSparrowsNearEdit(v.quadId, v.y);
       ops.push({
         type: 'add',
         quadId: v.quadId,
@@ -1218,20 +1474,37 @@ export class JiangnanEngine {
   }
 
   public exportIslandText(): string {
-    return serializeIsland(this.grid, this.islandSeed);
+    return serializeIsland(this.grid, this.islandSeed, getInfiniteGridChunkKeys(this.quadGrid));
   }
 
   public importIslandText(text: string): boolean {
     try {
       const loaded = deserializeIsland(text);
       this.islandSeed = loaded.seed;
-      this.quadGrid = createV2Grid(loaded.seed);
+      this.quadGrid = createV2Grid(
+        loaded.seed,
+        loaded.version === 4 ? loaded.chunks : undefined,
+      );
       this.rebuildSubtleWaterGrid();
       this.rebuildWaterPickPlane();
       const filtered: VoxelGrid = new Map();
-      for (const [key, voxel] of loaded.voxels.entries()) {
+      const loadedVoxels =
+        loaded.version === 2
+          ? remapLegacyIsland(
+              loaded,
+              generateIrregularQuadGrid(loaded.seed, V2_LEGACY_GRID_RINGS),
+              this.quadGrid,
+            )
+          : loaded.version === 3
+            ? remapLegacyIsland(
+                loaded,
+                generateIrregularQuadGrid(loaded.seed, V2_GRID_RINGS),
+                this.quadGrid,
+              )
+          : loaded.voxels;
+      for (const voxel of loadedVoxels.values()) {
         if (this.inV2Bounds(voxel.quadId, voxel.y)) {
-          filtered.set(key, voxel);
+          filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
         }
       }
       this.history.clear();
@@ -1243,16 +1516,6 @@ export class JiangnanEngine {
     }
   }
 
-  public enterTourView(): void {
-    this.gotoShot('S1', 4.0);
-    this.emitStats();
-  }
-
-  public exitTourView(): void {
-    this.setViewMode('build');
-    this.emitStats();
-  }
-
   public applyCaptureEdits(
     edits: Array<{ op: 'add' | 'remove'; quadId: number; y: number; palette?: PaletteId }>,
   ): void {
@@ -1261,6 +1524,7 @@ export class JiangnanEngine {
       const key = coordKey(e.quadId, e.y);
       if (e.op === 'add') {
         if (!this.inV2Bounds(e.quadId, e.y)) continue;
+        this.disturbSparrowsNearEdit(e.quadId, e.y);
         const pal: PaletteId = e.palette ?? this.palette;
         const prev = this.grid.get(key);
         const voxel: VoxelData = {
@@ -1281,19 +1545,18 @@ export class JiangnanEngine {
         this.registerCellAnim(e.quadId, e.y, 1);
         this.registerNeighborsAnim(e.quadId, e.y);
         const qAdd = this.quadGrid.quads[e.quadId];
-        if (qAdd) {
-          this.spawnRipple(qAdd.center.x, qAdd.center.z, e.y === 0 ? 3.2 : 2.3, 0.6);
-        }
+        if (qAdd && e.y === 0) this.spawnWaterImpact(qAdd.center.x, qAdd.center.z);
       } else {
         const prev = this.grid.get(key);
         if (!prev) continue;
+        this.disturbSparrowsNearEdit(e.quadId, e.y);
         this.grid.delete(key);
         this.history.recordRemove(prev);
         ops.push({ type: 'remove', quadId: e.quadId, y: e.y });
         const qRem = this.quadGrid.quads[e.quadId];
         if (qRem) {
           this.demolishInk.spawn(qRem, e.y, prev.palette);
-          this.spawnRipple(qRem.center.x, qRem.center.z, 2.4, 0.6);
+          if (e.y === 0) this.spawnWaterImpact(qRem.center.x, qRem.center.z, 0.72);
         }
         this.registerNeighborsAnim(e.quadId, e.y);
       }
@@ -1308,7 +1571,6 @@ export class JiangnanEngine {
    * B7 相机复位：在 0.5 秒内平滑回到能完整看到整座岛的位置（双击空白水面或按 F 键触发）
    */
   public resetCameraView(durationSec: number = CAMERA_LIMITS.resetDurationSec): void {
-    if (this.viewMode !== 'build') return;
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
     const goal = computeResetCameraPose(this.islandBounds, this.camera.fov, this.camera.aspect);
     this.cameraResetAnim.start(this.camera.position, this.controls.target, goal, durationSec);
@@ -1324,13 +1586,12 @@ export class JiangnanEngine {
     this.audio.playUiTap();
   }
 
-  public setAtmosphere(_mode: AtmosphereMode): void {
-    // 遵守 D2 锁定决策：首版固定白昼青灰烟雨主题，不切换夜景
-    this.atmosphere = 'rain';
-  }
-
   public setMuted(muted: boolean): void {
     this.audio.setMuted(muted);
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.audio.setMusicEnabled(enabled);
   }
 
   public setPhotoMode(enabled: boolean): void {
@@ -1421,13 +1682,14 @@ export class JiangnanEngine {
     if (picked.isDemolish) {
       const prev = this.grid.get(key);
       if (prev) {
+        this.disturbSparrowsNearEdit(quadId, y);
         this.grid.delete(key);
         this.history.recordRemove(prev);
         this.skeletonSession.applyEdit(this.grid, { type: 'remove', quadId, y });
         this.audio.playDemolish();
         this.demolishInk.spawn(quad, y, prev.palette);
         this.registerNeighborsAnim(quadId, y);
-        this.spawnRipple(quad.center.x, quad.center.z, 2.6, 0.6);
+        if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z, 0.72);
         this.rebuildWorldFromSkeleton(true);
         this.persistCurrentIsland();
       }
@@ -1435,6 +1697,7 @@ export class JiangnanEngine {
     }
 
     if (this.inV2Bounds(quadId, y) && !this.grid.has(key)) {
+      this.disturbSparrowsNearEdit(quadId, y);
       const voxel: VoxelData = {
         quadId,
         y,
@@ -1453,14 +1716,14 @@ export class JiangnanEngine {
       this.audio.playPlace(y);
       this.registerCellAnim(quadId, y, 1);
       this.registerNeighborsAnim(quadId, y);
-      this.spawnRipple(quad.center.x, quad.center.z, y === 0 ? 3.2 : 2.3, 0.6);
+      if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z);
       this.rebuildWorldFromSkeleton(true);
       this.persistCurrentIsland();
     }
   }
 
   private updateHover(clientX: number, clientY: number): void {
-    if (this.photoMode || this.viewMode === 'tour') {
+    if (this.photoMode) {
       this.hoverPreview.hide();
       this.waterGridOverlay?.setCursor(0, 0, false);
       this.renderer.domElement.style.cursor = 'default';
@@ -1495,20 +1758,20 @@ export class JiangnanEngine {
     const dom = this.renderer.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
-      if (this.photoMode || this.viewMode === 'tour') return;
+      if (this.photoMode) return;
       this.isPointerDown = true;
       this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (this.photoMode || this.viewMode === 'tour') return;
+      if (this.photoMode) return;
       if (!this.isPointerDown) {
         this.updateHover(e.clientX, e.clientY);
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!this.isPointerDown || this.photoMode || this.viewMode === 'tour') return;
+      if (!this.isPointerDown || this.photoMode) return;
       this.isPointerDown = false;
 
       const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
@@ -1523,7 +1786,7 @@ export class JiangnanEngine {
     };
 
     const onDblClick = (e: MouseEvent) => {
-      if (this.photoMode || this.viewMode !== 'build') return;
+      if (this.photoMode) return;
       const rect = dom.getBoundingClientRect();
       this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1575,10 +1838,6 @@ export class JiangnanEngine {
     if (this.composer) {
       this.composer.setSize(w, h);
     }
-    if (this.cinePost) {
-      this.cinePost.setSize(w, h);
-    }
-    this.cineWater.setSize(w, h);
     if (this.tiltShiftPass) {
       this.tiltShiftPass.uniforms.uResolution.value.set(w, h);
     }
@@ -1608,111 +1867,21 @@ export class JiangnanEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
-  private updateAtmosphereBlend(blendDt: number): void {
-    // T1.1/T1.2/T1.3 tour 模式锁定为白昼青灰烟雨，严禁旧版昼夜光照与暖色灯火覆盖
-    if (this.viewMode === 'tour') {
-      this.materials.updateAtmosphere(0, this.elapsedTime);
-      this.materials.lantern.emissiveIntensity = 0;
-      this.materials.windowPaper.emissiveIntensity = 0;
-      for (let i = 0; i < this.nightLights.length; i++) {
-        this.nightLights[i].intensity = 0;
-      }
-      this.rainLines.visible = this.imageryFlags.rain;
-      this.rainMat.opacity = 0.24;
-      this.smokeRoot.visible = this.imageryFlags.smoke;
-      this.skyLanternRoot.visible = false;
-      this.riverLanternRoot.visible = false;
-      return;
-    }
-
-    const target = this.atmosphere === 'lantern' ? 1 : 0;
-    const diff = target - this.nightFactor;
-    if (Math.abs(diff) > 0.002) {
-      const step = Math.min(Math.abs(diff), blendDt * 2.1);
-      this.nightFactor += Math.sign(diff) * step;
-    } else {
-      this.nightFactor = target;
-    }
-
-    const t = this.nightFactor;
-
-    // F2：搭建模式采用宋代工笔界画册页（纯绢底 #D8CBAA、无雾、无天空、无雨、无投影、淡染石绿水纹）
-    if (this.viewMode === 'build') {
-      (this.scene.background as THREE.Color).set('#D8CBAA');
-      this.scene.fog = null;
-      this.skyDome.mesh.visible = false;
-      this.waterSystem.group.visible = false;
-      this.silkWater.setVisible(true);
-      this.silkWater.update(this.elapsedTime);
-      this.rainLines.visible = false;
-      this.skyLanternRoot.visible = false;
-      this.riverLanternRoot.visible = false;
-      this.smokeRoot.visible = true;
-      if (this.bloomPass) this.bloomPass.strength = 0;
-      if (this.tiltShiftPass) this.tiltShiftPass.enabled = false;
-      return;
-    }
-
-    // Background, Environment Intensity & FogExp2 transition (Tour / Legacy)
-    this.scene.fog = this.fog;
-    _tmpColor.copy(_dayBg).lerp(_nightBg, t);
-    (this.scene.background as THREE.Color).copy(_tmpColor);
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.36, 0.1, t);
-    this.fog.color.copy(_tmpColor);
-    this.fog.density = THREE.MathUtils.lerp(DAY_FOG_DENSITY, NIGHT_FOG_DENSITY, t);
-
-    // Crisp sunlit gouache key sun -> cool moonlight
-    this.keyLight.color.copy(_daySun).lerp(_nightMoon, t);
-    this.keyLight.intensity = THREE.MathUtils.lerp(2.38, 0.68, t);
-
-    // Hemisphere & Rim fill transition (restrained ambient so cool shadows pop richly)
-    this.hemiLight.color.copy(_dayHemiSky).lerp(_nightHemiSky, t);
-    this.hemiLight.groundColor.copy(_dayHemiGnd).lerp(_nightHemiGnd, t);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.56, 0.34, t);
-    this.rimLight.intensity = THREE.MathUtils.lerp(0.28, 0.14, t);
-
-    // Ink-wash sky dome, rippled water & stylized architectural materials
-    this.skyDome.update(t, this.elapsedTime);
-    this.waterSystem.update(t, this.elapsedTime);
-    this.materials.updateAtmosphere(t, this.elapsedTime);
-
-    // Post-processing bloom (night only) & tilt-shift tint
-    if (this.bloomPass) {
-      this.bloomPass.strength = t * 0.36;
-    }
-    if (this.tiltShiftPass) {
-      this.tiltShiftPass.uniforms.uNight.value = t;
-    }
-
-    // Local golden night PointLights illuminating water & reflections
-    for (let i = 0; i < this.nightLights.length; i++) {
-      const pl = this.nightLights[i];
-      if (pl.userData.active) {
-        const flicker = 0.94 + Math.sin(this.elapsedTime * 3.1 + i * 1.9) * 0.06;
-        pl.intensity = t * 3.9 * flicker;
-      } else {
-        pl.intensity = 0;
-      }
-    }
-
-    // Rain visibility vs Sky Lanterns & River Lanterns visibility
-    const rainAlpha = Math.max(0, 1 - t * 1.6);
-    this.rainLines.visible = rainAlpha > 0.02;
-    this.rainMat.opacity = 0.36 * rainAlpha;
-    this.smokeRoot.visible = rainAlpha > 0.08;
-
-    const lanternAlpha = Math.max(0, (t - 0.12) / 0.88);
-    this.skyLanternRoot.visible = lanternAlpha > 0.02;
-    this.skyLanternMat.opacity = lanternAlpha * 0.98;
-    this.skyLanternTrailMat.opacity = lanternAlpha * 0.38;
-    for (let i = 0; i < this.skyLanterns.length; i++) {
-      (this.skyLanterns[i].halo.material as THREE.SpriteMaterial).opacity = lanternAlpha * 0.78;
-    }
-
-    this.riverLanternRoot.visible = lanternAlpha > 0.02;
-    for (let i = 0; i < this.riverLanterns.length; i++) {
-      (this.riverLanterns[i].halo.material as THREE.SpriteMaterial).opacity = lanternAlpha * 0.68;
-    }
+  private updateAtmosphereBlend(_blendDt: number): void {
+    this.nightFactor = 0;
+    this.scene.background = new THREE.Color('#D8CBAA');
+    this.scene.fog = null;
+    this.skyDome.mesh.visible = false;
+    this.waterSystem.group.visible = false;
+    this.silkWater.setVisible(true);
+    this.silkWater.update(this.elapsedTime);
+    this.rainLines.visible = false;
+    this.skyLanternRoot.visible = false;
+    this.riverLanternRoot.visible = false;
+    this.smokeRoot.visible = true;
+    this.materials.updateAtmosphere(0, this.elapsedTime);
+    if (this.bloomPass) this.bloomPass.strength = 0;
+    if (this.tiltShiftPass) this.tiltShiftPass.enabled = false;
   }
 
   private tick = (): void => {
@@ -1763,22 +1932,8 @@ export class JiangnanEngine {
       }
     }
 
-    // 7. Animate Soaring Articulated White Egrets (白鹭)
-    for (let i = 0; i < this.egrets.length; i++) {
-      const e = this.egrets[i];
-      const a = this.elapsedTime * e.speed + e.phase;
-      const x = Math.cos(a) * e.radiusX;
-      const z = Math.sin(a) * e.radiusZ;
-      const y = e.baseY + Math.sin(a * 2.0) * 0.28;
-      e.group.position.set(x, y, z);
-      // Tangent heading along ellipse
-      const vx = -Math.sin(a) * e.radiusX;
-      const vz = Math.cos(a) * e.radiusZ;
-      e.group.rotation.y = Math.atan2(vx, vz);
-      const flap = Math.sin(this.elapsedTime * 5.2 + e.phase * 2.1) * 0.42;
-      e.wingL.rotation.z = flap;
-      e.wingR.rotation.z = -flap;
-    }
+    // 7. Independently circle, land along the eaves and startle into flight when disturbed.
+    this.updateSparrows(dt);
 
     // 8. Animate Rising Chimney Smoke Wisps (Day Rain Mode)
     if (this.smokeRoot.visible) {
@@ -1815,14 +1970,12 @@ export class JiangnanEngine {
       }
       (this.rainLines.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 
-      if (this.viewMode !== 'tour') {
-        this.raindropTimer -= dt;
-        if (this.raindropTimer <= 0) {
-          this.raindropTimer = 0.22 + this.rand() * 0.28;
-          const rx = (this.rand() - 0.5) * 12;
-          const rz = (this.rand() - 0.5) * 12;
-          this.spawnRipple(rx, rz, 1.45, 0.72);
-        }
+      this.raindropTimer -= dt;
+      if (this.raindropTimer <= 0) {
+        this.raindropTimer = 0.22 + this.rand() * 0.28;
+        const rx = (this.rand() - 0.5) * 12;
+        const rz = (this.rand() - 0.5) * 12;
+        this.spawnRipple(rx, rz, 1.45, 0.72);
       }
     }
 
@@ -1868,33 +2021,26 @@ export class JiangnanEngine {
       }
     }
 
-    if (this.activeShot === 'S1' && this.s1Slice) {
-      this.s1Slice.update(this.elapsedTime, this.camera.position);
-      this.s1Slice.applyCamera(this.camera, this.elapsedTime);
+    const resetting = this.cameraResetAnim.step(dt, this.camera.position, this.controls.target);
+    if (resetting) {
+      this.camera.lookAt(this.controls.target);
     } else {
-      if (this.viewMode === 'build') {
-        const resetting = this.cameraResetAnim.step(dt, this.camera.position, this.controls.target);
-        if (resetting) {
-          this.camera.lookAt(this.controls.target);
-        } else {
-          this.controls.update();
-          clampPanTarget(this.controls.target, this.camera.position, this.islandBounds);
-        }
-      } else {
-        this.controls.update();
-      }
+      this.controls.update();
     }
+    this.keyLight.target.position.set(
+      this.controls.target.x,
+      this.controls.target.y,
+      this.controls.target.z,
+    );
+    this.keyLight.position.set(
+      this.controls.target.x + 14,
+      this.controls.target.y + 22,
+      this.controls.target.z + 12,
+    );
+    this.extendCanvasToCamera();
 
     const t0 = performance.now();
-    if (this.viewMode === 'tour' && this.cinePost) {
-      this.fogLayers.update(this.elapsedTime, this.camera);
-      this.cineWater.update(this.elapsedTime);
-      // 半分辨率平面反射（渲染前隐藏雾团面片，避免低空雾片切穿倒影）
-      this.cineWater.renderReflection(this.renderer, this.scene, this.camera, [
-        this.fogLayers.fogCards.group,
-      ]);
-      this.cinePost.render();
-    } else if (this.composer) {
+    if (this.composer) {
       const camDist = this.camera.position.distanceTo(this.controls.target);
       miniatureDetailUniforms.uCameraDist.value = camDist;
       this.inkLinePass?.setTarget(this.controls.target);
@@ -1929,7 +2075,6 @@ export class JiangnanEngine {
   public loadGalleryFixture(id: string): boolean {
     const fix = getGalleryFixtureById(id);
     if (!fix) return false;
-    this.setViewMode('build');
     this.history.clear();
     this.islandSeed = fix.seed;
     this.quadGrid = fix.grid;
@@ -1968,7 +2113,6 @@ export class JiangnanEngine {
    * 采样桥专用：切换搭建模式标准采样机位（默认 / 22°低视角 / 背面 / 远景）
    */
   public setBuildCameraPreset(preset: 'default' | 'low' | 'back' | 'far'): void {
-    this.setViewMode('build');
     const target = new THREE.Vector3(0, 1.1, 0);
     this.camera.fov = 30;
     if (preset === 'low') {
@@ -2087,211 +2231,14 @@ export class JiangnanEngine {
     return true;
   }
 
-  private setLanternMeshesVisible(visible: boolean): void {
-    const toggleGroup = (root: THREE.Group) => {
-      root.traverse((obj) => {
-        if (
-          obj instanceof THREE.Mesh &&
-          (obj.material === this.materials.lantern || obj.material === this.materials.riverLantern)
-        ) {
-          obj.visible = visible;
-        }
-      });
-    };
-    toggleGroup(this.worldGroup);
-    toggleGroup(this.reflectionGroup);
-  }
-
-  public setViewMode(mode: 'build' | 'tour'): void {
-    if (this.viewMode === mode && (mode === 'build' || this.cinePost !== null)) {
-      return;
-    }
-    if (mode === 'tour' && this.viewMode === 'build') {
-      this.savedBuildCamera = {
-        pos: this.camera.position.clone(),
-        target: this.controls.target.clone(),
-        fov: this.camera.fov,
-      };
-    }
-    this.viewMode = mode;
-
-    if (mode === 'tour') {
-      // 延迟构建 T1.1 电影级后处理管线（4x MSAA + GTAO + Bloom + AgX + 分区调色 + SMAA）
-      if (!this.cinePost) {
-        const w = Math.max(this.container.clientWidth, 1);
-        const h = Math.max(this.container.clientHeight, 1);
-        this.cinePost = createCinePostPipeline(
-          this.renderer,
-          this.scene,
-          this.camera,
-          w,
-          h,
-          { isSoftwareGl: this.isSoftwareGl },
-        );
-        this.cinePost.setGtaoIgnoreObjects([
-          this.fogLayers.group,
-          this.rainLines,
-          this.smokeRoot,
-        ]);
-      }
-
-      // 切换 AgX 色调映射与阴天中低调曝光（锚定 r01~r09 lum_p50 ~ 0.30）
-      this.renderer.toneMapping = THREE.AgXToneMapping;
-      this.renderer.toneMappingExposure = 0.78;
-
-      // 关闭旧版搭建光照、暖阳天空球、镜像模型水面与灯笼/暖光
-      this.keyLight.visible = false;
-      this.hemiLight.visible = false;
-      this.rimLight.visible = false;
-      this.skyDome.mesh.visible = false;
-      this.waterSystem.group.visible = false;
-      this.silkWater.setVisible(false);
-      this.scene.fog = this.fog;
-      this.reflectionGroup.visible = false;
-      for (const r of this.ripples) {
-        r.active = false;
-        r.mesh.visible = false;
-      }
-      this.hoverPreview.hide();
-      this.waterGridOverlay?.setCursor(0, 0, false);
-      this.renderer.domElement.style.cursor = 'default';
-      this.skyLanternRoot.visible = false;
-      this.riverLanternRoot.visible = false;
-      for (const pl of this.nightLights) pl.intensity = 0;
-      this.setLanternMeshesVisible(false);
-      this.materials.lantern.emissiveIntensity = 0;
-      this.materials.windowPaper.emissiveIntensity = 0;
-
-      // 启用 T1.1 CC0 阴天光照 + T1.2 雾四层 + T1.3 半分辨率平面反射水面
-      this.overcastLighting.enable(this.scene);
-      this.fogLayers.enable(this.scene);
-      this.cineWater.setVisible(true);
-      this.cineWater.setRipplesEnabled(this.imageryFlags.ripples);
-    } else {
-      // 恢复 build 素模搭建光照、ACESFilmic 与旧版水面/后处理
-      this.activeShot = null;
-      if (this.s1Slice) this.s1Slice.group.visible = false;
-      this.worldGroup.visible = true;
-      this.egretRoot.visible = true;
-      this.overcastLighting.disable();
-      this.fogLayers.disable();
-      this.cineWater.setVisible(false);
-      this.waterSystem.group.visible = false;
-      this.silkWater.setVisible(true);
-      this.reflectionGroup.visible = true;
-      this.renderer.toneMapping = THREE.NoToneMapping;
-      this.renderer.toneMappingExposure = 1.0;
-      this.scene.fog = null;
-      (this.scene.background as THREE.Color).set('#D8CBAA');
-      this.scene.environment = this.buildEnvTexture;
-      this.keyLight.visible = true;
-      this.hemiLight.visible = true;
-      this.rimLight.visible = true;
-      this.skyDome.mesh.visible = false;
-      this.setLanternMeshesVisible(true);
-      if (this.savedBuildCamera) {
-        this.camera.fov = this.savedBuildCamera.fov;
-        this.camera.position.copy(this.savedBuildCamera.pos);
-        this.controls.target.copy(this.savedBuildCamera.target);
-        this.camera.updateProjectionMatrix();
-        this.controls.update();
-        this.savedBuildCamera = null;
-      }
-      this.updateAtmosphereBlend(0);
-    }
-
-    if (typeof window !== 'undefined') {
-      window.__JIANGNAN_RENDER_HASH__ = this.computeRenderParamsHash();
-    }
-  }
-
-  /**
-   * 跳转到指定镜头原型（M1 竖切片先实现 S1，M4 扩展至 S1~S6）
-   */
-  public gotoShot(id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6', tSec: number): boolean {
-    if (id !== 'S1') return false;
-    this.setViewMode('tour');
-    if (!this.s1Slice) {
-      this.s1Slice = createS1SliceScene(20261206);
-      this.scene.add(this.s1Slice.group);
-      if (typeof window !== 'undefined' && window.__JIANGNAN_CAPTURE__) {
-        window.__JIANGNAN_CAPTURE__.ready = Promise.all([
-          this.ready,
-          this.s1Slice.ready,
-        ]).then(() => undefined);
-      }
-    }
-    this.activeShot = 'S1';
-    this.s1Slice.group.visible = true;
-    this.worldGroup.visible = false;
-    this.egretRoot.visible = false;
-    this.rainLines.visible = false;
-    this.smokeRoot.visible = false;
-    if (this.waterGridOverlay) {
-      this.waterGridOverlay.setCursor(0, 0, false, true);
-    }
-    if (this.cinePost) {
-      this.cinePost.setGtaoIgnoreObjects([
-        this.fogLayers.group,
-        this.rainLines,
-        this.smokeRoot,
-        ...this.s1Slice.gtaoIgnoreObjects,
-      ]);
-      // S1 镜头浅景深：焦点锁在中景木船（~4.8m），前景雨链与最近梅枝柔和虚化
-      this.cinePost.setDepthOfField({
-        enabled: true,
-        focus: 4.85,
-        aperture: 0.00055,
-        maxblur: 0.009,
-      });
-    }
-    this.elapsedTime = Math.max(0, tSec);
-    this.s1Slice.applyCamera(this.camera, this.elapsedTime);
-    this.s1Slice.imagery.setFlags({
-      rain: this.imageryFlags.rain,
-      petals: this.imageryFlags.petals,
-      smoke: this.imageryFlags.smoke,
-    });
-    this.s1Slice.update(this.elapsedTime, this.camera.position);
-    this.stepFrame(0, 0);
-    return true;
-  }
-
-  /**
-   * 意象逐项开关（供 G3 意象存在与动态断言调用，正常模式下全部开启）
-   */
   public setImagery(
     flags: Partial<Record<'rain' | 'ripples' | 'petals' | 'fogCards' | 'smoke', boolean>>,
   ): void {
-    if (flags.rain !== undefined) {
-      this.imageryFlags.rain = flags.rain;
-      if (this.activeShot === 'S1' && this.s1Slice) {
-        this.s1Slice.imagery.setFlags({ rain: flags.rain });
-      } else if (this.viewMode === 'tour') {
-        this.rainLines.visible = flags.rain;
-      }
-    }
-    if (flags.ripples !== undefined) {
-      this.imageryFlags.ripples = flags.ripples;
-      this.cineWater.setRipplesEnabled(flags.ripples);
-    }
-    if (flags.petals !== undefined) {
-      this.imageryFlags.petals = flags.petals;
-      if (this.s1Slice) this.s1Slice.imagery.setFlags({ petals: flags.petals });
-    }
-    if (flags.fogCards !== undefined) {
-      this.imageryFlags.fogCards = flags.fogCards;
-      this.fogLayers.fogCards.setVisible(flags.fogCards);
-      if (this.s1Slice) this.s1Slice.setFogCardsVisible(flags.fogCards);
-    }
-    if (flags.smoke !== undefined) {
-      this.imageryFlags.smoke = flags.smoke;
-      if (this.activeShot === 'S1' && this.s1Slice) {
-        this.s1Slice.imagery.setFlags({ smoke: flags.smoke });
-      } else if (this.viewMode === 'tour') {
-        this.smokeRoot.visible = flags.smoke;
-      }
-    }
+    if (flags.rain !== undefined) this.rainLines.visible = false;
+    if (flags.ripples !== undefined) this.imageryFlags.ripples = flags.ripples;
+    if (flags.petals !== undefined) this.imageryFlags.petals = flags.petals;
+    if (flags.fogCards !== undefined) this.imageryFlags.fogCards = false;
+    if (flags.smoke !== undefined) this.smokeRoot.visible = flags.smoke;
   }
 
   private computeRenderParamsHash(): string {
@@ -2303,7 +2250,7 @@ export class JiangnanEngine {
       this.camera.fov.toFixed(2),
       this.fog.density.toFixed(5),
       this.composer ? 'composer' : 'direct',
-      this.atmosphere,
+      'build',
     ].join('|');
     let h = 2166136261;
     for (let i = 0; i < payload.length; i++) {
@@ -2317,8 +2264,8 @@ export class JiangnanEngine {
     const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
     const info = this.renderer.info;
     return {
-      mode: this.viewMode,
-      shot: this.activeShot,
+      mode: 'build',
+      shot: null,
       camera: {
         pos: [
           Number(this.camera.position.x.toFixed(4)),
@@ -2342,7 +2289,6 @@ export class JiangnanEngine {
   public dispose(): void {
     this.disposed = true;
     this.detachCaptureBridge();
-    this.s1Slice?.dispose();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
@@ -2350,10 +2296,7 @@ export class JiangnanEngine {
     this.controls.dispose();
     this.inkLinePass?.dispose();
     this.composer?.dispose();
-    this.cinePost?.dispose();
-    this.overcastLighting.dispose();
-    this.fogLayers.dispose();
-    this.cineWater.dispose();
+    this.audio.dispose();
     this.buildEnvTexture.dispose();
     this.miniatureLook?.dispose();
     this.miniatureLook = null;

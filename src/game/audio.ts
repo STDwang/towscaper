@@ -1,7 +1,5 @@
 /**
- * Pure Web Audio API pentatonic synthesizer for Pocket Jiangnan.
- * Zero external audio assets — all wooden chimes, water droplets,
- * low bubbles, and Guzheng arpeggios are synthesized in real time.
+ * Procedural Jiangnan soundscape; no external audio assets are required.
  */
 
 // Chinese Pentatonic Scale ascending with height y (0..5): C5, D5, E5, G5, A5, C6
@@ -9,10 +7,48 @@ const PENTATONIC_HZ = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
 
 export class JiangnanAudio {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
   private muted = false;
+  private musicEnabled = true;
+  private musicTimer: ReturnType<typeof setTimeout> | null = null;
+  private musicStep = 0;
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) {
+      this.cancelMusicTimer();
+      this.masterGain?.gain.setTargetAtTime(0, this.ctx?.currentTime ?? 0, 0.025);
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    this.masterGain?.gain.setTargetAtTime(0.82, ctx?.currentTime ?? 0, 0.025);
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    if (!enabled) {
+      this.cancelMusicTimer();
+      this.musicGain?.gain.setTargetAtTime(0, this.ctx?.currentTime ?? 0, 0.08);
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    if (ctx) {
+      this.musicGain?.gain.setTargetAtTime(0.24, ctx.currentTime, 0.12);
+      this.scheduleMusicStep();
+    }
+  }
+
+  public dispose(): void {
+    this.cancelMusicTimer();
+    if (this.ctx && this.ctx.state !== 'closed') {
+      void this.ctx.close();
+    }
+    this.ctx = null;
+    this.masterGain = null;
+    this.musicGain = null;
   }
 
   public isMuted(): boolean {
@@ -29,13 +65,76 @@ export class JiangnanAudio {
 
     if (!this.ctx) {
       this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.muted ? 0 : 0.82;
+      this.masterGain.connect(this.ctx.destination);
+      this.musicGain = this.ctx.createGain();
+      this.musicGain.gain.value = this.musicEnabled ? 0.24 : 0;
+      this.musicGain.connect(this.masterGain);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {
         // Ignore resume failure prior to user gesture
       });
     }
+    if (this.musicEnabled && !this.muted) this.scheduleMusicStep();
     return this.ctx;
+  }
+
+  private cancelMusicTimer(): void {
+    if (this.musicTimer !== null) {
+      clearTimeout(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private scheduleMusicStep(): void {
+    if (this.musicTimer !== null || !this.musicEnabled || this.muted || !this.ctx || !this.musicGain) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const beat = this.musicStep % 8;
+    const melody = [0, 2, 4, 2, 1, 3, 5, 3];
+    const note = PENTATONIC_HZ[melody[beat]];
+    const start = ctx.currentTime + 0.06;
+
+    const pluck = ctx.createOscillator();
+    const pluckGain = ctx.createGain();
+    pluck.type = 'triangle';
+    pluck.frequency.setValueAtTime(note * 0.5, start);
+    pluck.frequency.exponentialRampToValueAtTime(note * 0.5, start + 0.12);
+    pluckGain.gain.setValueAtTime(0.0001, start);
+    pluckGain.gain.linearRampToValueAtTime(0.26, start + 0.012);
+    pluckGain.gain.exponentialRampToValueAtTime(0.0005, start + 0.76);
+    pluck.connect(pluckGain);
+    pluckGain.connect(this.musicGain);
+    pluck.start(start);
+    pluck.stop(start + 0.78);
+
+    if (beat === 0 || beat === 4) {
+      const flute = ctx.createOscillator();
+      const fluteGain = ctx.createGain();
+      const fluteFilter = ctx.createBiquadFilter();
+      flute.type = 'sine';
+      flute.frequency.setValueAtTime(note, start);
+      fluteFilter.type = 'lowpass';
+      fluteFilter.frequency.setValueAtTime(1500, start);
+      fluteGain.gain.setValueAtTime(0.0001, start);
+      fluteGain.gain.linearRampToValueAtTime(0.055, start + 0.16);
+      fluteGain.gain.exponentialRampToValueAtTime(0.0005, start + 1.38);
+      flute.connect(fluteFilter);
+      fluteFilter.connect(fluteGain);
+      fluteGain.connect(this.musicGain);
+      flute.start(start);
+      flute.stop(start + 1.4);
+    }
+
+    this.musicStep++;
+    this.musicTimer = setTimeout(() => {
+      this.musicTimer = null;
+      this.scheduleMusicStep();
+    }, 680);
   }
 
   private lastPlaceTime = -1;
@@ -82,8 +181,8 @@ export class JiangnanAudio {
 
     osc.connect(gain);
     harm.connect(harmGain);
-    gain.connect(ctx.destination);
-    harmGain.connect(ctx.destination);
+    gain.connect(this.masterGain!);
+    harmGain.connect(this.masterGain!);
 
     osc.start(now);
     harm.start(now);
@@ -102,7 +201,7 @@ export class JiangnanAudio {
     dropGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.075);
 
     drop.connect(dropGain);
-    dropGain.connect(ctx.destination);
+    dropGain.connect(this.masterGain!);
     drop.start(now);
     drop.stop(now + 0.08);
   }
@@ -132,7 +231,7 @@ export class JiangnanAudio {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.masterGain!);
 
     osc.start(now);
     osc.stop(now + 0.2);
@@ -178,7 +277,7 @@ export class JiangnanAudio {
       over.connect(overGain);
       overGain.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.masterGain!);
 
       osc.start(start);
       over.start(start);
@@ -207,7 +306,7 @@ export class JiangnanAudio {
     gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.055);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.masterGain!);
     osc.start(now);
     osc.stop(now + 0.06);
   }

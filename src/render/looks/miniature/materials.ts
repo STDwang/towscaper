@@ -39,7 +39,10 @@ export interface JiangnanMaterialLibrary {
   boatAwning: THREE.MeshStandardMaterial;
   willowTrunk: THREE.MeshStandardMaterial;
   willowLeaf: THREE.MeshStandardMaterial;
-  egretWhite: THREE.MeshStandardMaterial;
+  sparrowBody: THREE.MeshStandardMaterial;
+  sparrowWing: THREE.MeshStandardMaterial;
+  sparrowBelly: THREE.MeshStandardMaterial;
+  sparrowBeak: THREE.MeshStandardMaterial;
   smokeWisp: THREE.MeshBasicMaterial;
   riverLantern: THREE.MeshBasicMaterial;
   cordDark: THREE.MeshBasicMaterial;
@@ -408,11 +411,32 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
     side: THREE.DoubleSide,
   });
 
-  const egretWhite = makeMat(
+  const sparrowBody = makeMat({
+    color: '#8C684A',
+    roughness: 0.88,
+    metalness: 0.01,
+    side: THREE.DoubleSide,
+  }, false);
+
+  const sparrowWing = makeMat({
+    color: '#594438',
+    roughness: 0.9,
+    metalness: 0.01,
+    side: THREE.DoubleSide,
+  }, false);
+
+  const sparrowBelly = makeMat({
+    color: '#D6C19B',
+    roughness: 0.92,
+    metalness: 0,
+    side: THREE.DoubleSide,
+  }, false);
+
+  const sparrowBeak = makeMat(
     {
-      color: '#FCF9F3',
-      roughness: 0.65,
-      metalness: 0.02,
+      color: '#B47B3F',
+      roughness: 0.72,
+      metalness: 0,
       side: THREE.DoubleSide,
     },
     false,
@@ -500,7 +524,10 @@ export function createMaterialLibrary(textures: ProceduralTextures): JiangnanMat
     boatAwning,
     willowTrunk,
     willowLeaf,
-    egretWhite,
+    sparrowBody,
+    sparrowWing,
+    sparrowBelly,
+    sparrowBeak,
     smokeWisp,
     riverLantern,
     cordDark,

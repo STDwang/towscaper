@@ -146,28 +146,16 @@ def run_b0_suite(base_url: str, out_dir: Path, shots_dir: Path, viewport: tuple[
                 page.screenshot(path=str(shots_dir / fname))
                 captured.append(fname)
 
-        # 5) 回归检查：入画 S1 仍可正常进入且画面不退步
-        page.evaluate("() => { window.__JIANGNAN_CAPTURE__.gotoShot('S1', 4.0); }")
-        page.evaluate("async () => { await window.__JIANGNAN_CAPTURE__.ready; }")
-        page.wait_for_timeout(350)
-        page.evaluate("() => { window.__JIANGNAN_CAPTURE__.step(0.016); }")
-        page.screenshot(path=str(shots_dir / "S1_regression.png"))
-        captured.append("S1_regression.png")
-
         browser.close()
 
     # 自动拼图（存到 out_dir 根目录供提交与评审）
     make_contact_sheet(shots_dir, C_FIXTURES, out_dir / "B2_gallery_sheet.png", cols=4, tile_w=420)
     make_contact_sheet(shots_dir, J_FIXTURES, out_dir / "B2_gallery_joints_sheet.png", cols=4, tile_w=420)
 
-    s1_ref = ROOT / "artifacts" / "gate" / "M1_S1_r4" / "shots" / "S1_plum_boat.png"
-    s1_ssim = compute_ssim(s1_ref, shots_dir / "S1_regression.png") if s1_ref.exists() else None
-
     return {
         "suite": "build_b0",
         "captured_count": len(captured),
         "captured": captured,
-        "s1_regression_ssim": round(s1_ssim, 6) if s1_ssim is not None else None,
         "errors": errors,
         "webgl_warnings": warnings,
     }
@@ -247,7 +235,6 @@ def run_capture_session(
             """() => {
               const b = window.__JIANGNAN_CAPTURE__;
               b.loadIsland('demo');
-              b.setMode('build');
               for (let i = 0; i < 10; i++) b.step(0.05);
             }"""
         )
@@ -318,7 +305,6 @@ def main() -> int:
             ok = (
                 not result["errors"]
                 and not result["webgl_warnings"]
-                and (result["s1_regression_ssim"] is None or result["s1_regression_ssim"] >= 0.98)
             )
             return 0 if ok else 1
 

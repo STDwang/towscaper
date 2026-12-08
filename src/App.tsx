@@ -19,6 +19,7 @@ export default function App() {
   const [palette, setPalette] = useState<PaletteId>(DEFAULT_PALETTE_ID);
   const [toolMode, setToolMode] = useState<ToolMode>('build');
   const [muted, setMuted] = useState(false);
+  const [musicEnabled, setMusicEnabled] = useState(true);
   const [photoMode, setPhotoMode] = useState(false);
   const [showPhotoHint, setShowPhotoHint] = useState(false);
   const [codexOpen, setCodexOpen] = useState(false);
@@ -28,7 +29,6 @@ export default function App() {
   const [canRedo, setCanRedo] = useState(false);
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
-  const [viewMode, setViewMode] = useState<'build' | 'tour'>('build');
   const [activeToast, setActiveToast] = useState<WonderMeta | null>(null);
 
   // Mount Three.js engine once in isolated sibling ref container so HUD state never rebuilds WebGL
@@ -48,7 +48,6 @@ export default function App() {
         canRedo: nextCanRedo,
         undoCount: nextUndoCount,
         redoCount: nextRedoCount,
-        viewMode: nextViewMode,
       }) => {
         setBlockCount(count);
         setUnlockedWonders(wonders);
@@ -56,13 +55,11 @@ export default function App() {
         setCanRedo(nextCanRedo);
         setUndoCount(nextUndoCount);
         setRedoCount(nextRedoCount);
-        setViewMode(nextViewMode);
         document.body.dataset.blocks = String(count);
         document.body.dataset.wonders = String(wonders.length);
         document.body.dataset.canUndo = String(nextCanUndo);
         document.body.dataset.canRedo = String(nextCanRedo);
         document.body.dataset.undoCount = String(nextUndoCount);
-        document.body.dataset.viewMode = nextViewMode;
       },
       onWonderUnlock: (wonderId, wonders) => {
         setUnlockedWonders(wonders);
@@ -99,16 +96,12 @@ export default function App() {
         const keyLower = e.key.toLowerCase();
         if (keyLower === 'z' && !e.shiftKey) {
           e.preventDefault();
-          if (viewMode === 'build') {
-            engineRef.current?.undo();
-          }
+          engineRef.current?.undo();
           return;
         }
         if (keyLower === 'y' || (keyLower === 'z' && e.shiftKey)) {
           e.preventDefault();
-          if (viewMode === 'build') {
-            engineRef.current?.redo();
-          }
+          engineRef.current?.redo();
           return;
         }
       }
@@ -117,16 +110,12 @@ export default function App() {
         if (photoMode) {
           setPhotoMode(false);
           engineRef.current?.setPhotoMode(false);
-        } else if (viewMode === 'tour') {
-          engineRef.current?.exitTourView();
         } else if (codexOpen) {
           setCodexOpen(false);
         }
       } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (viewMode === 'build') {
-          e.preventDefault();
-          engineRef.current?.resetCameraView();
-        }
+        e.preventDefault();
+        engineRef.current?.resetCameraView();
       } else if (e.key === 'm' || e.key === 'M') {
         setMuted((prev) => {
           const next = !prev;
@@ -137,7 +126,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [photoMode, codexOpen, viewMode]);
+  }, [photoMode, codexOpen]);
 
   const handleSelectPalette = useCallback((next: PaletteId) => {
     setPalette(next);
@@ -153,6 +142,14 @@ export default function App() {
     setMuted((prev) => {
       const next = !prev;
       engineRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMusic = useCallback(() => {
+    setMusicEnabled((prev) => {
+      const next = !prev;
+      engineRef.current?.setMusicEnabled(next);
       return next;
     });
   }, []);
@@ -173,15 +170,6 @@ export default function App() {
     setShowPhotoHint(false);
     engineRef.current?.setPhotoMode(false);
   }, []);
-
-  const handleToggleTour = useCallback(() => {
-    setCodexOpen(false);
-    if (viewMode === 'tour') {
-      engineRef.current?.exitTourView();
-    } else {
-      engineRef.current?.enterTourView();
-    }
-  }, [viewMode]);
 
   const handleToggleCodex = useCallback(() => {
     setCodexOpen((prev) => !prev);
@@ -221,6 +209,7 @@ export default function App() {
         palette={palette}
         toolMode={toolMode}
         muted={muted}
+        musicEnabled={musicEnabled}
         photoMode={photoMode}
         showPhotoHint={showPhotoHint}
         codexOpen={codexOpen}
@@ -230,14 +219,13 @@ export default function App() {
         canRedo={canRedo}
         undoCount={undoCount}
         redoCount={redoCount}
-        viewMode={viewMode}
         activeToast={activeToast}
         onSelectPalette={handleSelectPalette}
         onSelectToolMode={handleSelectToolMode}
         onToggleMute={handleToggleMute}
+        onToggleMusic={handleToggleMusic}
         onEnterPhotoMode={handleEnterPhotoMode}
         onExitPhotoMode={handleExitPhotoMode}
-        onToggleTour={handleToggleTour}
         onToggleCodex={handleToggleCodex}
         onCloseCodex={handleCloseCodex}
         onUndo={handleUndo}

@@ -462,6 +462,17 @@ test('C09 二层向水面挑出一格：验证 R12 挑楼斜撑 corbel', () => {
   assert.ok(sup.dir.x < -0.99);
 });
 
+test('悬空相连的上层房屋不能把同样悬空的邻格当作斜撑支点', () => {
+  const voxels: VoxelGrid = new Map();
+  setVoxel(REG_GRID, voxels, qid(3, 3), 2, 'ink', 1);
+  setVoxel(REG_GRID, voxels, qid(4, 3), 2, 'ink', 2);
+
+  const sk = evaluateSkeleton(REG_GRID, voxels, TEST_SEED, 91);
+  assert.ok(sk.supports.length > 0);
+  assert.ok(sk.supports.every((support) => support.kind === 'stilt'));
+  assert.ok(sk.supports.every((support) => support.bottomPos.y === -0.3));
+});
+
 test('C10 两栋隔一格水二层相连：验证 R13 石拱廊桥 arch_bridge 与过街楼 street_arch', () => {
   // 1) 下方为水 -> arch_bridge
   const bridgeVoxels: VoxelGrid = new Map();

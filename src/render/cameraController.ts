@@ -10,9 +10,9 @@ export const CAMERA_LIMITS = {
   maxElevationDeg: 72,
   minPolarRad: THREE.MathUtils.degToRad(18),
   maxPolarRad: THREE.MathUtils.degToRad(72),
-  /** 缩放距离范围：6 到 40 */
-  minDistance: 6,
-  maxDistance: 40,
+  /** 缩放距离范围：1.6 到 120，适配宽广搭建画布 */
+  minDistance: 1.6,
+  maxDistance: 120,
   /** 平移范围：岛包围盒外扩 4 个单位以内 */
   panBoundsPadding: 4,
   /** 松手后 0.4 秒内停稳（60fps 下 (1 - 0.14)^24 ≈ 0.026） */

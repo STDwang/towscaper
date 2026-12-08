@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  ArrowLeft,
   BookOpen,
   Camera,
   Eraser,
@@ -9,6 +8,7 @@ import {
   Shuffle,
   Trash2,
   Undo2,
+  Music2,
   Volume2,
   VolumeX,
   X,
@@ -28,6 +28,7 @@ export interface HudOverlayProps {
   palette: PaletteId;
   toolMode: ToolMode;
   muted: boolean;
+  musicEnabled: boolean;
   photoMode: boolean;
   showPhotoHint: boolean;
   codexOpen: boolean;
@@ -37,14 +38,13 @@ export interface HudOverlayProps {
   canRedo: boolean;
   undoCount: number;
   redoCount: number;
-  viewMode: 'build' | 'tour';
   activeToast: WonderMeta | null;
   onSelectPalette: (palette: PaletteId) => void;
   onSelectToolMode: (mode: ToolMode) => void;
   onToggleMute: () => void;
+  onToggleMusic: () => void;
   onEnterPhotoMode: () => void;
   onExitPhotoMode: () => void;
-  onToggleTour: () => void;
   onToggleCodex: () => void;
   onCloseCodex: () => void;
   onUndo: () => void;
@@ -57,6 +57,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   palette,
   toolMode,
   muted,
+  musicEnabled,
   photoMode,
   showPhotoHint,
   codexOpen,
@@ -66,14 +67,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   canRedo,
   undoCount,
   redoCount,
-  viewMode,
   activeToast,
   onSelectPalette,
   onSelectToolMode,
   onToggleMute,
+  onToggleMusic,
   onEnterPhotoMode,
   onExitPhotoMode,
-  onToggleTour,
   onToggleCodex,
   onCloseCodex,
   onUndo,
@@ -81,22 +81,15 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onRandomIsland,
   onClearIsland,
 }) => {
-  const isTour = viewMode === 'tour';
   const activePaletteId = normalizePaletteId(palette);
   const activePaletteSpec = PALETTE_CATALOG[activePaletteId];
 
-  // 宋画册页风（搭建模式）：淡墨线框、极薄绢底透出画绢，严禁现代磨砂卡片
-  // 实景入画模式保留青灰烟雨轻宣纸底，保证文字在灰雨景上可读
-  const inkLineBtn = isTour
-    ? 'border border-[#2E3B44]/25 bg-[#F4EFE6]/88 text-[#2E3B44] hover:bg-[#FAF6EE]'
-    : 'border border-[#2A2218]/30 bg-[#E3D5B8]/65 text-[#241C14] hover:border-[#2A2218]/60 hover:bg-[#E3D5B8]/88';
-
-  const popoverSurface = isTour
-    ? 'border border-[#2E3B44]/20 bg-[#F4EFE6]/94 text-[#2E3B44] shadow-[0_8px_24px_rgba(46,59,68,0.14)]'
-    : 'border border-[#2A2218]/28 bg-[#E6D9BE]/94 text-[#2A2218] shadow-[0_10px_28px_rgba(42,34,24,0.14)]';
-
-  const mutedText = isTour ? 'text-[#5A6B73]' : 'text-[#5D5140]';
-  const subtleDivider = isTour ? 'bg-[#2E3B44]/18' : 'bg-[#2A2218]/18';
+  const inkLineBtn =
+    'border border-[#2A2218]/30 bg-[#E3D5B8]/65 text-[#241C14] hover:border-[#2A2218]/60 hover:bg-[#E3D5B8]/88';
+  const popoverSurface =
+    'border border-[#2A2218]/28 bg-[#E6D9BE]/94 text-[#2A2218] shadow-[0_10px_28px_rgba(42,34,24,0.14)]';
+  const mutedText = 'text-[#5D5140]';
+  const subtleDivider = 'bg-[#2A2218]/18';
 
   // Pure Photo Mode: 100% unobstructed canvas, tap anywhere to restore
   if (photoMode) {
@@ -126,7 +119,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   return (
     <div className="font-editorial pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
-      {/* 顶行：左侧宋画竖排题款 + 奇观图鉴；右侧朱文印章「入画」+ 淡墨线框工具 */}
+      {/* 顶行：题款、图鉴、音频控制 */}
       <div className="flex items-start justify-between gap-3">
         {/* 左上角：宋画册页竖排题款「口袋江南」+ 朱文印 + 轻量图鉴入口 */}
         <div className="pointer-events-auto relative flex items-start gap-3">
@@ -134,9 +127,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="flex flex-col items-center gap-1.5 select-none">
             <h1
               style={{ writingMode: 'vertical-rl' }}
-              className={`font-editorial text-base font-semibold tracking-[0.28em] sm:text-xl ${
-                isTour ? 'text-[#24323A] drop-shadow-[0_1px_2px_rgba(244,239,230,0.9)]' : 'text-[#241C14]'
-              }`}
+              className="font-editorial text-base font-semibold tracking-[0.28em] text-[#241C14] sm:text-xl"
             >
               口袋江南
             </h1>
@@ -150,8 +141,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           {/* 淡墨线框：奇观图鉴 + 实时块数/撤销状态 */}
-          {!isTour && (
-            <div className="mt-0.5 flex flex-col items-start gap-2">
+          <div className="mt-0.5 flex flex-col items-start gap-2">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -257,11 +247,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
                 </div>
               )}
-            </div>
-          )}
+          </div>
         </div>
 
-        {/* 右上角：淡墨线框工具 + 朱文印章「入画」主按钮 */}
+        {/* 右上角：音效、背景音乐与留影工具 */}
         <div className="pointer-events-auto flex items-start gap-2">
           {/* 静音开关（淡墨线框） */}
           <button
@@ -273,6 +262,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] transition-colors duration-150 ${inkLineBtn}`}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMusic}
+            aria-label={musicEnabled ? '关闭背景音乐' : '开启背景音乐'}
+            aria-pressed={musicEnabled}
+            title={musicEnabled ? '关闭民乐背景音乐' : '开启民乐背景音乐'}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] transition-colors duration-150 ${
+              musicEnabled ? 'border border-[#C2452F]/55 bg-[#C2452F]/10 text-[#9E311E]' : inkLineBtn
+            }`}
+          >
+            <Music2 className="h-4 w-4" />
           </button>
 
           {/* 拍照留影（淡墨线框） */}
@@ -287,39 +289,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <span className="hidden sm:inline">留影</span>
           </button>
 
-          {/* 主动作：一方朱文印章「入画」 / 「返回筑屋」 */}
-          <button
-            type="button"
-            data-testid="btn-tour-toggle"
-            onClick={onToggleTour}
-            aria-pressed={isTour}
-            title={isTour ? '返回青绿搭建模式' : '步入烟雨实景画中'}
-            className={`relative flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-3 text-xs font-semibold tracking-[0.2em] transition-colors duration-150 sm:h-10 sm:px-3.5 sm:text-sm ${
-              isTour
-                ? 'border border-[#2E3B44]/35 bg-[#F4EFE6]/92 text-[#24323A] hover:bg-[#FAF6EE]'
-                : 'border border-[#9E311E] bg-[#C2452F] text-[#F8F1E1] shadow-[0_2px_10px_rgba(158,49,30,0.22)] hover:bg-[#AD3A26]'
-            }`}
-          >
-            {!isTour && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-[2px] rounded-[1px] border border-[#F8F1E1]/40"
-              />
-            )}
-            {isTour ? (
-              <>
-                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-                <span>返回筑屋</span>
-              </>
-            ) : (
-              <span>入画</span>
-            )}
-          </button>
         </div>
       </div>
 
       {/* 奇观初次解锁朱文印章提示 */}
-      {!isTour && activeToast && (
+      {activeToast && (
         <div
           role="status"
           aria-live="polite"
@@ -340,8 +314,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {/* 底部：宋画册页颜料碟色板（12 枚三色颜料碟）与淡墨线框操作条 */}
-      {!isTour ? (
-        <div className="flex flex-col items-center gap-2">
+      <div className="flex flex-col items-center gap-2">
           {/* 第一排：12 枚三色颜料碟（墙 / 瓦 / 木三色一眼可读） */}
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
             <div
@@ -515,16 +488,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <p className="hidden rounded-[2px] bg-[#E3D5B8]/55 px-2.5 py-0.5 text-[11px] tracking-[0.12em] text-[#2A2218]/80 sm:block">
             左键点水筑屋 · 右键拆除 · 拖拽旋转 · 中键平移 · F/双击水面复位 · Ctrl+Z 撤销
           </p>
-        </div>
-      ) : (
-        <div className="flex justify-center">
-          <div
-            className={`pointer-events-none rounded-[3px] px-4 py-1.5 text-xs tracking-[0.14em] ${popoverSurface}`}
-          >
-            烟雨游览 · 按 Esc 或点右上角「返回筑屋」继续搭建
-          </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 };

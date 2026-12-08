@@ -28,7 +28,7 @@ test('[B8] 生活细节确定性：演示岛与 10 座随机岛两次求值结�
   }
 });
 
-test('[B8] 小物不悬空、屋脊白鹭 1..3 只且天井院必有一棵树', () => {
+test('[B8] 小物不悬空、天井院必有一棵树', () => {
   const grid = createV2Grid(V2_DEFAULT_SEED);
   const demo = createV2DemoIsland(grid);
   const demoSkel = evaluateSkeleton(grid, demo, V2_DEFAULT_SEED, 1);
@@ -43,9 +43,6 @@ test('[B8] 小物不悬空、屋脊白鹭 1..3 只且天井院必有一棵树', 
       assert.equal(p.pos.y, 0, '乌篷小船应吃水贴于 y=0 水面');
     }
   }
-
-  const egrets = demoProps.filter((p) => p.kind === 'ridge_egret');
-  assert.ok(egrets.length >= 1 && egrets.length <= 3, `全岛白鹭应为 1..3 只，当前=${egrets.length}`);
 
   // C13 中间格 (2,2) 铺上第 0 层台基形成 R18 天井院 -> 必有一棵小树
   const c13 = getGalleryFixtureById('C13');

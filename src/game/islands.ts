@@ -1,8 +1,9 @@
 import { coordKey, setVoxel, type VoxelGrid } from './gridLogic';
-import { generateIrregularQuadGrid } from './quadGrid';
+import { createInfiniteQuadGrid } from './quadGrid';
 import type { IrregularQuadGrid, PaletteId } from './types';
 
-export const V2_GRID_RINGS = 6;
+export const V2_GRID_RINGS = 48;
+export const V2_LEGACY_GRID_RINGS = 6;
 export const V2_DEFAULT_SEED = 202605;
 
 const PALETTES: readonly PaletteId[] = ['ink', 'wood', 'slate'];
@@ -19,10 +20,10 @@ function createDeterministicRng(seed: number): () => number {
 }
 
 /**
- * 生成 v2 规模的 6 环不规则四边形大网格（默认 seed=202605 时为 470 格）。
+ * 生成可按需扩展的不规则四边形搭建画布。
  */
-export function createV2Grid(seed = V2_DEFAULT_SEED): IrregularQuadGrid {
-  return generateIrregularQuadGrid(seed, V2_GRID_RINGS);
+export function createV2Grid(seed = V2_DEFAULT_SEED, chunks?: readonly string[]): IrregularQuadGrid {
+  return createInfiniteQuadGrid(seed, chunks);
 }
 
 /**

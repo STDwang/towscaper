@@ -540,6 +540,36 @@ function addEdgeWindow(
   parent.add(winGroup);
 }
 
+function addEdgeDoor(
+  parent: THREE.Group,
+  geos: SharedGeometries,
+  woodMat: THREE.Material,
+  pA: Vec2,
+  pB: Vec2,
+  bottomY: number,
+): void {
+  const dx = pB.x - pA.x;
+  const dz = pB.z - pA.z;
+  const edgeLen = Math.hypot(dx, dz);
+  if (edgeLen < 0.62) return;
+
+  const nx = -dz / edgeLen;
+  const nz = dx / edgeLen;
+  const door = new THREE.Group();
+  door.position.set((pA.x + pB.x) * 0.5 + nx * 0.014, bottomY + 0.29, (pA.z + pB.z) * 0.5 + nz * 0.014);
+  door.rotation.y = Math.atan2(nx, nz);
+
+  const width = Math.min(0.28, edgeLen * 0.32);
+  const height = 0.58;
+  door.add(makeBox(geos.unitBox, woodMat, width, height, 0.026, 0, 0, 0));
+  door.add(makeBox(geos.unitBox, woodMat, width + 0.055, 0.035, 0.045, 0, height / 2, 0.006));
+  door.add(makeBox(geos.unitBox, woodMat, 0.025, height + 0.025, 0.04, -width / 2, 0, 0.008));
+  door.add(makeBox(geos.unitBox, woodMat, 0.025, height + 0.025, 0.04, width / 2, 0, 0.008));
+  door.add(makeBox(geos.unitBox, woodMat, 0.025, height - 0.045, 0.032, 0, 0, 0.018, false, false));
+  door.add(makeBox(geos.unitBox, woodMat, width + 0.12, 0.045, 0.09, 0, -height / 2 - 0.04, 0.025));
+  parent.add(door);
+}
+
 /**
  * Adds a stepped Jiangnan horse-head wall (阶梯状马头墙) oriented flush along an irregular exposed edge.
  */
@@ -600,6 +630,7 @@ function buildConnectedCurvedRoof(
   const roofGroup = new THREE.Group();
   const quad = cell.quad;
   const pal = mats.palettes[cell.voxel.palette];
+  const roofStyle = pal.roofStyle ?? 'swept';
   const [c0, c1, c2, c3] = cell.connected;
 
   // Overhang outward (+0.16) on exposed edges, flush (0.0) on connected edges so roofs fuse seamlessly!
@@ -608,8 +639,8 @@ function buildConnectedCurvedRoof(
   const vMin = c0 ? 0.0 : -0.16;
   const vMax = c2 ? 1.0 : 1.16;
 
-  const ridgeH = 0.36;
-  const eaveDrop = -0.025;
+  const ridgeH = roofStyle === 'awning' ? 0.25 : roofStyle === 'hip' ? 0.31 : 0.36;
+  const eaveDrop = roofStyle === 'awning' ? 0.012 : -0.025;
 
   // Determine whether this cell reads as a crisp Jiangnan gable-roof wing (with stepped horse-head walls)
   // vs. a continuous merged courtyard/hall hip roof!
@@ -621,7 +652,10 @@ function buildConnectedCurvedRoof(
   const eaveEdgeA = isRidgeAlongU ? 0 : 1;
   const eaveEdgeB = isRidgeAlongU ? 2 : 3;
   // Use pure gable profile with horse-head walls on standalone houses or linear wings (where eave sides are open)
-  const useGableProfile = connectedCount === 0 || (!cell.connected[eaveEdgeA] && !cell.connected[eaveEdgeB]);
+  const useGableProfile =
+    roofStyle === 'gable' ||
+    (roofStyle !== 'hip' &&
+      (connectedCount === 0 || (!cell.connected[eaveEdgeA] && !cell.connected[eaveEdgeB])));
 
   // Evaluates curved Jiangnan roof height h(u, v) with concave catenary sag & upturned flying corners!
   const evalRoofY = (u: number, v: number): { y: number; ao: number } => {
@@ -645,7 +679,9 @@ function buildConnectedCurvedRoof(
     }
 
     // Concave Chinese catenary roof curve (反宇曲线)
-    const curved = Math.pow(Math.max(0, ridgeProfile), 1.42);
+    const exponent =
+      roofStyle === 'awning' ? 1.0 : roofStyle === 'gable' ? 0.92 : roofStyle === 'hip' ? 1.68 : 1.42;
+    const curved = Math.pow(Math.max(0, ridgeProfile), exponent);
     let y = baseY + eaveDrop + (ridgeH - eaveDrop) * curved;
 
     // Flying upturned eaves (飞檐翘角) at exposed outer corners
@@ -941,6 +977,14 @@ export function buildResidenceCell(
   const wallHeight = wallTop - wallBottom;
   const wallMidY = wallBottom + wallHeight * 0.5;
   let lanternPlaced = false;
+  const exposedEdges = cell.connected.reduce<number[]>((edges, connected, index) => {
+    if (!connected) edges.push(index);
+    return edges;
+  }, []);
+  const doorEdge =
+    cell.voxel.y === 1 && cell.voxel.quadId % 5 === 0 && exposedEdges.length > 0
+      ? exposedEdges[cell.voxel.quadId % exposedEdges.length]
+      : -1;
 
   for (let ei = 0; ei < 4; ei++) {
     if (cell.connected[ei]) continue;
@@ -979,8 +1023,15 @@ export function buildResidenceCell(
     bodyGroup.add(lintel);
 
     // Recessed wooden lattice window + hanging vermilion lantern
-    const wantLantern = !lanternPlaced && (ei === 0 || ei === 1 || cell.voxel.quadId % 2 === 0);
-    addEdgeWindow(bodyGroup, geos, mats, pal.wood, a, b, wallMidY + 0.01, wantLantern);
+    const wantLantern =
+      ei !== doorEdge &&
+      !lanternPlaced &&
+      (ei === 0 || ei === 1 || cell.voxel.quadId % 2 === 0);
+    if (ei === doorEdge) {
+      addEdgeDoor(bodyGroup, geos, pal.wood, a, b, wallBottom);
+    } else {
+      addEdgeWindow(bodyGroup, geos, mats, pal.wood, a, b, wallMidY + 0.01, wantLantern);
+    }
     if (wantLantern) lanternPlaced = true;
   }
 
@@ -1839,25 +1890,96 @@ export function buildWeepingWillow(
 }
 
 /**
- * Living Prop 3: Delicate articulated miniature White Egret (白鹭) gliding above the roofs!
+ * Articulated low-poly house sparrow used by the roof patrol and perching animation.
  */
-export function buildEgret(
+export function buildSparrow(
   geos: SharedGeometries,
   mats: JiangnanMaterialLibrary,
-): { group: THREE.Group; wingL: THREE.Mesh; wingR: THREE.Mesh } {
+): { group: THREE.Group; wingL: THREE.Group; wingR: THREE.Group } {
   const group = new THREE.Group();
 
-  // Slender white body & curved neck
-  const body = makeBox(geos.unitBox, mats.egretWhite, 0.045, 0.036, 0.16, 0, 0, 0, false, false);
+  const body = makeBox(geos.unitBox, mats.sparrowBody, 0.062, 0.05, 0.12, 0, 0, 0, false, false);
   group.add(body);
-  const neck = makeBox(geos.unitBox, mats.egretWhite, 0.022, 0.024, 0.08, 0, 0.012, 0.1, false, false);
-  group.add(neck);
+  const breast = makeBox(geos.unitBox, mats.sparrowBelly, 0.046, 0.035, 0.072, 0, -0.006, 0.026, false, false);
+  group.add(breast);
+  const head = makeBox(geos.unitBox, mats.sparrowBody, 0.044, 0.04, 0.045, 0, 0.033, 0.093, false, false);
+  group.add(head);
+  const crown = makeBox(geos.unitBox, mats.sparrowWing, 0.038, 0.012, 0.032, 0, 0.052, 0.087, false, false);
+  const bib = makeBox(geos.unitBox, mats.sparrowWing, 0.018, 0.018, 0.018, 0, 0.012, 0.075, false, false);
+  const beak = makeBox(geos.unitBox, mats.sparrowBeak, 0.014, 0.012, 0.028, 0, 0.026, 0.126, false, false);
+  group.add(beak);
+  group.add(crown);
+  group.add(bib);
 
-  // Articulated flapping left & right wings
-  const wingL = makeBox(geos.unitBox, mats.egretWhite, 0.22, 0.01, 0.075, -0.11, 0.006, 0, false, false);
-  const wingR = makeBox(geos.unitBox, mats.egretWhite, 0.22, 0.01, 0.075, 0.11, 0.006, 0, false, false);
+  for (const side of [-1, 1]) {
+    const eye = makeBox(
+      geos.unitBox,
+      mats.cordDark,
+      0.006,
+      0.006,
+      0.006,
+      side * 0.02,
+      0.037,
+      0.108,
+      false,
+      false,
+    );
+    const leg = makeBox(
+      geos.unitBox,
+      mats.sparrowBeak,
+      0.006,
+      0.028,
+      0.006,
+      side * 0.018,
+      -0.036,
+      -0.012,
+      false,
+      false,
+    );
+    const toe = makeBox(
+      geos.unitBox,
+      mats.sparrowBeak,
+      0.006,
+      0.005,
+      0.02,
+      side * 0.018,
+      -0.05,
+      0.001,
+      false,
+      false,
+    );
+    group.add(eye);
+    group.add(leg);
+    group.add(toe);
+  }
+
+  const wingL = new THREE.Group();
+  wingL.position.set(-0.028, 0.018, -0.005);
+  wingL.add(makeBox(geos.unitBox, mats.sparrowWing, 0.078, 0.014, 0.078, -0.036, 0, -0.005, false, false));
+  wingL.add(makeBox(geos.unitBox, mats.sparrowBody, 0.052, 0.01, 0.025, -0.068, -0.001, -0.026, false, false));
+
+  const wingR = new THREE.Group();
+  wingR.position.set(0.028, 0.018, -0.005);
+  wingR.add(makeBox(geos.unitBox, mats.sparrowWing, 0.078, 0.014, 0.078, 0.036, 0, -0.005, false, false));
+  wingR.add(makeBox(geos.unitBox, mats.sparrowBody, 0.052, 0.01, 0.025, 0.068, -0.001, -0.026, false, false));
+
   group.add(wingL);
   group.add(wingR);
+  for (const side of [-1, 0, 1]) {
+    const tail = makeBox(
+      geos.unitBox,
+      mats.sparrowWing,
+      0.018,
+      0.012,
+      0.07,
+      side * 0.014,
+      0.002,
+      -0.088,
+      false,
+      false,
+    );
+    group.add(tail);
+  }
 
   return { group, wingL, wingR };
 }

@@ -229,7 +229,7 @@ const InkCompositeShader = {
 };
 
 /**
- * F1 搭建模式专属三级墨线后处理通道（入画模式不运行）：
+ * Multi-pass ink outline renderer for the building view:
  * - 在 1.5x 分辨率离屏渲染建筑 worldGroup 的法线/类别/深度缓冲（不描水面与背景）；
  * - 合成 1.6px 轮廓线 + 1.0px 结构线（随相机距离淡出）+ 15% 行笔浓淡起伏。
  */

@@ -192,6 +192,7 @@ export interface PaletteSpec {
   id: PaletteId;
   name: string;
   archetype?: string;
+  roofStyle?: 'swept' | 'gable' | 'hip' | 'awning';
   wall: string;
   roofPrimary: string;
   roofSecondary: string;
@@ -240,6 +241,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'fen',
     name: '粉墙黛瓦',
     archetype: '民居',
+    roofStyle: 'swept',
     wall: '#EEE9DC',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -252,6 +254,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'zhu',
     name: '粉墙朱栏',
     archetype: '临水酒楼',
+    roofStyle: 'swept',
     wall: '#EEE9DC',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -264,6 +267,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'qing',
     name: '青瓦朱楹',
     archetype: '楼阁',
+    roofStyle: 'hip',
     wall: '#EEE9DC',
     roofPrimary: '#3C6E9A',
     roofSecondary: '#2D557A',
@@ -276,6 +280,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'lv',
     name: '绿瓦朱楹',
     archetype: '亭榭',
+    roofStyle: 'swept',
     wall: '#EEE9DC',
     roofPrimary: '#5E9E8A',
     roofSecondary: '#477C6C',
@@ -288,6 +293,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'xiang',
     name: '缃壁',
     archetype: '书院',
+    roofStyle: 'gable',
     wall: '#E3C98B',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -300,6 +306,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'huang',
     name: '黄墙',
     archetype: '寺院',
+    roofStyle: 'hip',
     wall: '#D8A440',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -312,6 +319,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'hong',
     name: '红墙',
     archetype: '祠庙',
+    roofStyle: 'gable',
     wall: '#C2452F',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -325,6 +333,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'mu',
     name: '木楼',
     archetype: '木构店铺',
+    roofStyle: 'awning',
     wall: '#A8623C',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -337,6 +346,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'zhuan',
     name: '青砖',
     archetype: '砖墙宅院',
+    roofStyle: 'hip',
     wall: '#8E9A98',
     roofPrimary: '#33444E',
     roofSecondary: '#26343D',
@@ -349,6 +359,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'yan',
     name: '胭脂',
     archetype: '戏楼',
+    roofStyle: 'swept',
     wall: '#B5475C',
     roofPrimary: '#3C6E9A',
     roofSecondary: '#2D557A',
@@ -361,6 +372,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'hua',
     name: '花青',
     archetype: '染坊',
+    roofStyle: 'awning',
     wall: '#2F4A62',
     roofPrimary: '#8E9A98',
     roofSecondary: '#707D7B',
@@ -373,6 +385,7 @@ const CANONICAL_SPECS: Record<CanonicalPaletteId, PaletteSpec> = {
     id: 'mo',
     name: '墨',
     archetype: '当铺药铺',
+    roofStyle: 'gable',
     wall: '#2B3338',
     roofPrimary: '#8E9A98',
     roofSecondary: '#707D7B',

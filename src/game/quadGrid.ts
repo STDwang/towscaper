@@ -370,6 +370,199 @@ export function generateIrregularQuadGrid(seed = 202605, hexRings = 3, targetEdg
   };
 }
 
+const INFINITE_CELL_SIZE = 1.04;
+const INFINITE_CHUNK_CELLS = 16;
+export const DEFAULT_INFINITE_GRID_CHUNKS = [
+  '-1,-1', '-1,0', '-1,1',
+  '0,-1', '0,0', '0,1',
+  '1,-1', '1,0', '1,1',
+] as const;
+const infiniteGridStates = new WeakMap<
+  IrregularQuadGrid,
+  {
+    seed: number;
+    chunkKeys: string[];
+    chunkSet: Set<string>;
+    cells: Map<string, number>;
+    vertices: Map<string, number>;
+  }
+>();
+
+function deterministicJitter(seed: number, x: number, z: number, salt: number): number {
+  let value = (seed ^ Math.imul(x, 0x9e3779b1) ^ Math.imul(z, 0x85ebca6b) ^ salt) | 0;
+  value = Math.imul(value ^ (value >>> 16), 0x7feb352d);
+  value = Math.imul(value ^ (value >>> 15), 0x846ca68b);
+  value ^= value >>> 16;
+  return (value >>> 0) / 4294967296;
+}
+
+function cellCoordKey(x: number, z: number): string {
+  return `${x},${z}`;
+}
+
+function addInfiniteChunk(
+  grid: IrregularQuadGrid,
+  state: NonNullable<ReturnType<typeof getInfiniteGridState>>,
+  chunkX: number,
+  chunkZ: number,
+): boolean {
+  const chunkKey = cellCoordKey(chunkX, chunkZ);
+  if (state.chunkSet.has(chunkKey)) return false;
+
+  const getVertex = (x: number, z: number): number => {
+    const key = cellCoordKey(x, z);
+    const existing = state.vertices.get(key);
+    if (existing !== undefined) return existing;
+
+    const jitter = INFINITE_CELL_SIZE * 0.075;
+    const vertexId = grid.vertices.length;
+    grid.vertices.push({
+      x: x * INFINITE_CELL_SIZE + (deterministicJitter(state.seed, x, z, 0x68bc21eb) - 0.5) * jitter,
+      z: z * INFINITE_CELL_SIZE + (deterministicJitter(state.seed, x, z, 0x02e5be93) - 0.5) * jitter,
+    });
+    grid.vertexToQuads.push([]);
+    state.vertices.set(key, vertexId);
+    return vertexId;
+  };
+
+  const startX = chunkX * INFINITE_CHUNK_CELLS;
+  const startZ = chunkZ * INFINITE_CHUNK_CELLS;
+  const newIds: number[] = [];
+
+  for (let x = startX; x < startX + INFINITE_CHUNK_CELLS; x++) {
+    for (let z = startZ; z < startZ + INFINITE_CHUNK_CELLS; z++) {
+      const key = cellCoordKey(x, z);
+      if (state.cells.has(key)) continue;
+
+      const vertIndices: [number, number, number, number] = [
+        getVertex(x, z),
+        getVertex(x, z + 1),
+        getVertex(x + 1, z + 1),
+        getVertex(x + 1, z),
+      ];
+      const verts = vertIndices.map((index) => ({ ...grid.vertices[index] })) as QuadCell['verts'];
+      const center = {
+        x: verts.reduce((sum, vertex) => sum + vertex.x, 0) * 0.25,
+        z: verts.reduce((sum, vertex) => sum + vertex.z, 0) * 0.25,
+      };
+      const area = Math.abs(polySignedAreaXZ(grid.vertices, vertIndices));
+      const id = grid.quads.length;
+      const edges: [QuadEdge, QuadEdge, QuadEdge, QuadEdge] = [0, 1, 2, 3].map((edge) => ({
+        neighborId: null,
+        neighborEdgeIdx: -1,
+        vA: vertIndices[edge],
+        vB: vertIndices[(edge + 1) % 4],
+      })) as [QuadEdge, QuadEdge, QuadEdge, QuadEdge];
+
+      grid.quads.push({
+        id,
+        vertIndices,
+        verts,
+        edges,
+        center,
+        distFromOrigin: Math.hypot(center.x, center.z),
+        area,
+      });
+      state.cells.set(key, id);
+      newIds.push(id);
+      for (const vertexId of vertIndices) grid.vertexToQuads[vertexId].push(id);
+      grid.radius = Math.max(grid.radius, Math.hypot(center.x, center.z) + INFINITE_CELL_SIZE);
+    }
+  }
+
+  const neighborOffsets: ReadonlyArray<[number, number, number]> = [
+    [-1, 0, 2],
+    [0, 1, 3],
+    [1, 0, 0],
+    [0, -1, 1],
+  ];
+  for (const id of newIds) {
+    const quad = grid.quads[id];
+    const [cellX, cellZ] = quadCoordFromCenter(quad.center);
+    for (let edgeIdx = 0; edgeIdx < 4; edgeIdx++) {
+      const [dx, dz, reverseEdge] = neighborOffsets[edgeIdx];
+      const neighborId = state.cells.get(cellCoordKey(cellX + dx, cellZ + dz));
+      if (neighborId === undefined) continue;
+      quad.edges[edgeIdx].neighborId = neighborId;
+      quad.edges[edgeIdx].neighborEdgeIdx = reverseEdge;
+      const neighborEdge = grid.quads[neighborId].edges[reverseEdge];
+      neighborEdge.neighborId = id;
+      neighborEdge.neighborEdgeIdx = edgeIdx;
+    }
+  }
+
+  state.chunkKeys.push(chunkKey);
+  state.chunkSet.add(chunkKey);
+  quadSpatialBuckets.delete(grid);
+  return true;
+}
+
+function quadCoordFromCenter(center: Vec2): [number, number] {
+  return [
+    Math.floor(center.x / INFINITE_CELL_SIZE),
+    Math.floor(center.z / INFINITE_CELL_SIZE),
+  ];
+}
+
+function getInfiniteGridState(grid: IrregularQuadGrid) {
+  return infiniteGridStates.get(grid);
+}
+
+export function createInfiniteQuadGrid(
+  seed: number,
+  chunkKeys?: readonly string[],
+): IrregularQuadGrid {
+  const grid: IrregularQuadGrid = {
+    vertices: [],
+    quads: [],
+    vertexToQuads: [],
+    radius: 0,
+  };
+  const state = {
+    seed,
+    chunkKeys: [] as string[],
+    chunkSet: new Set<string>(),
+    cells: new Map<string, number>(),
+    vertices: new Map<string, number>(),
+  };
+  infiniteGridStates.set(grid, state);
+
+  const chunks = chunkKeys ?? DEFAULT_INFINITE_GRID_CHUNKS;
+  for (const key of chunks) {
+    const [x, z] = key.split(',').map(Number);
+    if (!Number.isInteger(x) || !Number.isInteger(z)) continue;
+    addInfiniteChunk(grid, state, x, z);
+  }
+  return grid;
+}
+
+export function ensureInfiniteGridAround(
+  grid: IrregularQuadGrid,
+  worldX: number,
+  worldZ: number,
+  radius: number,
+): boolean {
+  const state = getInfiniteGridState(grid);
+  if (!state) return false;
+
+  const chunkWorldSize = INFINITE_CELL_SIZE * INFINITE_CHUNK_CELLS;
+  const minChunkX = Math.floor((worldX - radius) / chunkWorldSize);
+  const maxChunkX = Math.floor((worldX + radius) / chunkWorldSize);
+  const minChunkZ = Math.floor((worldZ - radius) / chunkWorldSize);
+  const maxChunkZ = Math.floor((worldZ + radius) / chunkWorldSize);
+  let changed = false;
+  for (let x = minChunkX; x <= maxChunkX; x++) {
+    for (let z = minChunkZ; z <= maxChunkZ; z++) {
+      changed = addInfiniteChunk(grid, state, x, z) || changed;
+    }
+  }
+  return changed;
+}
+
+export function getInfiniteGridChunkKeys(grid: IrregularQuadGrid): string[] {
+  return [...(getInfiniteGridState(grid)?.chunkKeys ?? [])];
+}
+
 /**
  * Evaluates a bilinear point inside an irregular quad for (u, v) in [0, 1] x [0, 1] (or slightly extrapolated for overhanging eaves!).
  * Corner mapping:
@@ -403,12 +596,38 @@ export function pointInQuad(quad: QuadCell, px: number, pz: number): boolean {
   return true;
 }
 
+const QUAD_BUCKET_SIZE = 1.5;
+const quadSpatialBuckets = new WeakMap<IrregularQuadGrid, Map<string, QuadCell[]>>();
+
 /**
- * Finds the irregular quad containing world point (px, pz), or null if outside basin.
+ * Finds the irregular quad containing a world point using a spatial hash.
  */
 export function findQuadAtPoint(grid: IrregularQuadGrid, px: number, pz: number): QuadCell | null {
-  for (let i = 0; i < grid.quads.length; i++) {
-    const q = grid.quads[i];
+  let buckets = quadSpatialBuckets.get(grid);
+  if (!buckets) {
+    buckets = new Map<string, QuadCell[]>();
+    for (const quad of grid.quads) {
+      const minX = Math.floor(Math.min(...quad.verts.map((v) => v.x)) / QUAD_BUCKET_SIZE);
+      const maxX = Math.floor(Math.max(...quad.verts.map((v) => v.x)) / QUAD_BUCKET_SIZE);
+      const minZ = Math.floor(Math.min(...quad.verts.map((v) => v.z)) / QUAD_BUCKET_SIZE);
+      const maxZ = Math.floor(Math.max(...quad.verts.map((v) => v.z)) / QUAD_BUCKET_SIZE);
+      for (let x = minX; x <= maxX; x++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const key = `${x},${z}`;
+          const candidates = buckets.get(key);
+          if (candidates) candidates.push(quad);
+          else buckets.set(key, [quad]);
+        }
+      }
+    }
+    quadSpatialBuckets.set(grid, buckets);
+  }
+
+  const candidates = buckets.get(
+    `${Math.floor(px / QUAD_BUCKET_SIZE)},${Math.floor(pz / QUAD_BUCKET_SIZE)}`,
+  );
+  if (!candidates) return null;
+  for (const q of candidates) {
     if (pointInQuad(q, px, pz)) return q;
   }
   return null;

@@ -64,10 +64,10 @@ type MineralKind =
 
 /**
  * F2 宋代工笔界画矿物颜料着色器（docs/06 第 3.3、3.4、3.6、3.7 节）：
- * - 非写实两档光照：朝上/朝主光为本色，背光面 × 0.82 并向花青 #2F4A62 偏 8%；
+ * - 暖色定向日光、冷色天光补光与柔和轮廓高光；
  * - 工笔晕染：屋面由屋脊向檐口渐浅、墙面檐下花青色带 + 墙根略深、台基水线加深；
  * - 表面颜料颗粒（±3% 明度微噪）+ fwidth 抗锯齿第三级细节线（拉远 14..23 最先淡出）；
- * - 仅泥金（gold）带极轻视角流光，其余表面零高光、零投影。
+ * - 仅泥金（gold）带极轻视角流光，其余表面保持哑光并接收柔和投影。
  */
 function createMineralPigmentMaterial(
   kind: MineralKind,
@@ -92,17 +92,21 @@ function createMineralPigmentMaterial(
                   : 0;
 
   return new THREE.ShaderMaterial({
-    uniforms: {
-      uBaseColor: { value: new THREE.Color(hexColor) },
-      uIndigoColor: { value: new THREE.Color('#2F4A62') },
-      uInkColor: miniatureDetailUniforms.uInkColor,
-      uCameraDist: miniatureDetailUniforms.uCameraDist,
-      uTime: miniatureDetailUniforms.uTime,
-      uMode: { value: modeCode },
-      uPlinthHeight: { value: PLINTH_HEIGHT },
-      uLayerHeight: { value: LAYER_HEIGHT },
-    },
+    uniforms: THREE.UniformsUtils.merge([
+      THREE.UniformsLib.lights,
+      {
+        uBaseColor: { value: new THREE.Color(hexColor) },
+        uIndigoColor: { value: new THREE.Color('#2F4A62') },
+        uInkColor: miniatureDetailUniforms.uInkColor,
+        uCameraDist: miniatureDetailUniforms.uCameraDist,
+        uTime: miniatureDetailUniforms.uTime,
+        uMode: { value: modeCode },
+        uPlinthHeight: { value: PLINTH_HEIGHT },
+        uLayerHeight: { value: LAYER_HEIGHT },
+      },
+    ]),
     side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    lights: true,
     transparent: kind === 'shore_deep',
     depthWrite: kind !== 'shore_deep',
     vertexShader: /* glsl */ `
@@ -116,6 +120,8 @@ function createMineralPigmentMaterial(
       varying float vInkProgress;
       varying float vAnimMode;
       varying vec3 vLocalOffset;
+      #include <common>
+      #include <shadowmap_pars_vertex>
 
       float evalPlaceScale(float t) {
         if (t <= 0.0) return 0.85;
@@ -155,6 +161,10 @@ function createMineralPigmentMaterial(
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
+#if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+        vec4 shadowWorldPos = wp + vec4(vWorldNormal * directionalLightShadows[0].shadowNormalBias, 0.0);
+        vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * shadowWorldPos;
+#endif
         vVertColor = aColor;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
@@ -173,6 +183,8 @@ function createMineralPigmentMaterial(
       varying float vInkProgress;
       varying float vAnimMode;
       varying vec3 vLocalOffset;
+      #include <common>
+      #include <shadowmap_pars_fragment>
 
       float hash31(vec3 p) {
         p = fract(p * 0.1031);
@@ -192,13 +204,31 @@ function createMineralPigmentMaterial(
         vec3 N = normalize(vWorldNormal);
         if (!gl_FrontFacing) N = -N;
         vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 L = normalize(vec3(0.55, 0.78, 0.42));
+        vec3 L = normalize(vec3(0.52, 0.78, 0.35));
 
-        // 1) 两档非写实光照（朝上/朝主光本色，背光面 *0.82 并偏 8% 花青）
-        float ndl = max(dot(N, L), N.y * 0.65);
-        float lit = smoothstep(0.08, 0.24, ndl);
-        vec3 shaded = mix(baseCol * 0.82, uIndigoColor, 0.08);
-        vec3 col = mix(shaded, baseCol, lit);
+        // Warm directional sunlight against cool sky fill gives each face a clear light direction.
+        float ndl = max(dot(N, L), 0.0);
+#if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+        float shadowVisibility = getShadow(
+          directionalShadowMap[0],
+          directionalLightShadows[0].shadowMapSize,
+          directionalLightShadows[0].shadowIntensity,
+          directionalLightShadows[0].shadowBias,
+          directionalLightShadows[0].shadowRadius,
+          vDirectionalShadowCoord[0]
+        );
+#else
+        float shadowVisibility = 1.0;
+#endif
+        float hemi = smoothstep(-0.72, 0.82, N.y);
+        vec3 skyFill = mix(vec3(0.12, 0.19, 0.27), vec3(0.30, 0.38, 0.43), hemi);
+        vec3 groundBounce = vec3(0.14, 0.11, 0.08) * (1.0 - hemi) * 0.36;
+        vec3 warmSun = vec3(1.0, 0.78, 0.56);
+        vec3 col = baseCol * (skyFill + groundBounce + warmSun * ndl * 0.92 * shadowVisibility);
+        float lit = smoothstep(0.12, 0.72, ndl);
+        vec3 halfVector = normalize(L + V);
+        float roofSpecular = pow(max(dot(N, halfVector), 0.0), 30.0);
+        col += warmSun * roofSpecular * shadowVisibility * (uMode > 0.5 && uMode < 1.5 ? 0.12 : 0.025);
 
         // 2) 工笔晕染（06 第 3.3 / 3.6 节）
         if (uMode > 0.5 && uMode < 1.5) {
@@ -225,6 +255,26 @@ function createMineralPigmentMaterial(
           col = mix(col, vec3(0.95, 0.84, 0.52), rim * 0.35 + lit * 0.15);
         }
 
+        // Fine hand-laid brickwork stays subtle on lime plaster and stronger on exposed masonry.
+        if (uMode > 2.5 && uMode < 4.5) {
+          vec2 wallPos = abs(N.x) > abs(N.z) ? vWorldPos.zy : vWorldPos.xy;
+          float row = floor(wallPos.y / 0.12);
+          float bx = (wallPos.x + mod(row, 2.0) * 0.12) / 0.24;
+          float by = wallPos.y / 0.12;
+          float seamWidthX = max(fwidth(bx), 0.001) * 0.9;
+          float seamWidthY = max(fwidth(by), 0.001) * 0.9;
+          float verticalJoint =
+            1.0 - smoothstep(0.0, seamWidthX, abs(fract(bx + 0.5) - 0.5));
+          float horizontalJoint =
+            1.0 - smoothstep(0.0, seamWidthY, abs(fract(by + 0.5) - 0.5));
+          float joint = max(verticalJoint, horizontalJoint);
+          float brickTone = hash31(vec3(floor(wallPos.x / 0.24), row, uMode)) - 0.5;
+          float masonryAmount = uMode > 3.5 ? 0.20 : 0.09;
+          float brickRelief = (0.5 - fract(by)) * 0.10 + (0.5 - fract(bx)) * 0.025;
+          col *= 1.0 + brickTone * masonryAmount + brickRelief;
+          col = mix(col, col * vec3(0.68, 0.75, 0.82), joint * (uMode > 3.5 ? 0.26 : 0.16));
+        }
+
         // 3) 矿物颜料颗粒（贴在物体世界坐标表面，±3% 微明度噪点）
         float grain = (hash31(floor(vWorldPos * 42.0)) - 0.5) * 0.06;
         col *= (1.0 + grain);
@@ -234,14 +284,27 @@ function createMineralPigmentMaterial(
         if (detailFade > 0.005) {
           float detailMask = 0.0;
           if (uMode > 0.5 && uMode < 1.5) {
-            // 屋面顺坡瓦垄（间距 0.075）
+            // Clay tile ribs with staggered cross-courses.
             float upMask = smoothstep(0.25, 0.55, abs(N.y));
             vec2 slopeHoriz = N.xz;
             float sLen = length(slopeHoriz);
             vec2 tileDir = sLen > 0.05 ? vec2(-slopeHoriz.y, slopeHoriz.x) / sLen : vec2(1.0, 0.0);
             float coordA = dot(vWorldPos.xz, tileDir) / 0.085;
             float lineA = 1.0 - smoothstep(0.0, max(fwidth(coordA), 0.001) * 0.9, abs(fract(coordA - 0.5) - 0.5));
-            detailMask = lineA * upMask;
+            vec2 slopeDir = sLen > 0.05 ? slopeHoriz / sLen : vec2(0.0, 1.0);
+            float course = dot(vWorldPos.xz, slopeDir) / 0.24;
+            float courseLine = 1.0 - smoothstep(
+              0.0,
+              max(fwidth(course), 0.001) * 0.85,
+              abs(fract(course + 0.5) - 0.5)
+            );
+            float tileEnd = dot(vWorldPos.xz, tileDir) / 0.34 + mod(floor(course), 2.0) * 0.5;
+            float endLine = 1.0 - smoothstep(
+              0.0,
+              max(fwidth(tileEnd), 0.001) * 0.85,
+              abs(fract(tileEnd + 0.5) - 0.5)
+            );
+            detailMask = max(lineA * 0.62, max(courseLine * 0.72, endLine * 0.38)) * upMask;
           } else if (uMode > 1.5 && uMode < 2.5) {
             // 台基顶面错缝石板 + 侧面横向条石线
             float isTop = smoothstep(0.6, 0.85, N.y);
@@ -262,13 +325,7 @@ function createMineralPigmentMaterial(
             float hl = 1.0 - smoothstep(0.0, max(fwidth(ly), 0.001) * 0.9, abs(fract(ly - 0.5) - 0.5));
             detailMask = hl * baseZone * 0.55;
           } else if (uMode > 3.5 && uMode < 4.5) {
-            // 青砖墙（zhuan）：细密横线加错缝短竖线
-            float by = vWorldPos.y / 0.10;
-            float bRow = floor(by);
-            float bx = (vWorldPos.x + vWorldPos.z + mod(bRow, 2.0) * 0.11) / 0.22;
-            float ly = 1.0 - smoothstep(0.0, max(fwidth(by), 0.001) * 0.85, abs(fract(by - 0.5) - 0.5));
-            float lx = 1.0 - smoothstep(0.0, max(fwidth(bx), 0.001) * 0.85, abs(fract(bx - 0.5) - 0.5)) * 0.7;
-            detailMask = max(ly, lx) * 0.75;
+            detailMask = 0.0;
           } else if (uMode > 4.5 && uMode < 5.5) {
             // 木楼墙（mu）：竖向板缝线，间距 0.12
             float wx = (vWorldPos.x + vWorldPos.z) / 0.12;
@@ -278,12 +335,12 @@ function createMineralPigmentMaterial(
           col = mix(col, uInkColor, clamp(detailMask * 0.42 * detailFade, 0.0, 0.42));
         }
 
-        // B6 落墨染满：前 0.10s 面内呈淡绢纸底凸显墨线，随后 0.18s 由外缘向中心晕染上色
+        // Keep the ink wash tied to the surface color so merged geometry never flashes white.
         if (vAnimMode > 0.5 && vAnimMode < 1.5 && vInkProgress < 0.999) {
           float edgeDist = clamp(length(vLocalOffset.xz) * 1.15 + abs(vLocalOffset.y - 0.5) * 0.45, 0.0, 1.0);
           float washMask = smoothstep(0.0, 0.35, vInkProgress * 1.25 - (1.0 - edgeDist) * 0.45);
-          vec3 paperTint = vec3(0.87, 0.82, 0.72);
-          col = mix(paperTint, col, washMask);
+          vec3 washTint = col * vec3(0.94, 0.95, 0.96);
+          col = mix(washTint, col, washMask);
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -2182,16 +2239,8 @@ export function buildMiniatureLook(
 
   const findRoofAnim = (roof: RoofPatch): CellAnimEntry | undefined => {
     if (!hasAnims || !cellAnims) return undefined;
-    let best: CellAnimEntry | undefined;
-    for (let i = 0; i < roof.cellIds.length; i++) {
-      const e = cellAnims.get(`${roof.cellIds[i]},${roof.level}`);
-      if (!e) continue;
-      if (!best || e.mode === 1) {
-        best = e;
-        if (e.mode === 1) break;
-      }
-    }
-    return best;
+    if (roof.cellIds.length !== 1) return undefined;
+    return cellAnims.get(`${roof.cellIds[0]},${roof.level}`);
   };
 
   const getPaletteSpec = (palette: PaletteId | undefined) =>
@@ -2290,8 +2339,7 @@ export function buildMiniatureLook(
   const stilts: Support[] = [];
   for (const sup of skeleton.supports) {
     setAllAnim(hasAnims ? cellAnims!.get(`${sup.quadId},${sup.level}`) : undefined);
-    const mass = massById.get(sup.massId);
-    buckets.wood.setHexColor(getPaletteSpec(mass?.palette).wood);
+    buckets.wood.setHexColor('#514238');
     buildSupportGeometry(sup, buckets.wood, buckets.plinth, buckets.water_accent);
     if (sup.kind === 'stilt') stilts.push(sup);
   }
@@ -2388,8 +2436,8 @@ export function buildMiniatureLook(
       mesh.userData.inkSkipGBuffer = true;
       mesh.renderOrder = 3;
     }
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.castShadow = !spec.skipGBuffer;
+    mesh.receiveShadow = !spec.skipGBuffer;
     group.add(mesh);
 
     createdGeometries.push(geom);
@@ -2414,7 +2462,7 @@ export function buildMiniatureLook(
 
 /**
  * B8 生活细节几何构造器（全部写入既有合并桶，0 新增 Draw Calls，宋代青绿界画设色）：
- * 石栏杆、盆栽、青绿小树、石灯、乌篷小船、青釉水缸、晾衣杆、江南木条凳、屋脊栖息白鹭。
+ * 石栏杆、盆栽、青绿小树、石灯、乌篷小船、青釉水缸、晾衣杆、江南木条凳。
  */
 function buildLifePropsGeometry(
   props: LifeProp[],
@@ -2685,6 +2733,73 @@ function buildLifePropsGeometry(
         0.045 * s,
         0.085 * s,
       );
+      // Interior floor, raised gunwales and cross-benches make the hull read as a boat, not a box.
+      woodBucket.setHexColor('#493427');
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.092 * s, z: p.z },
+        fwd,
+        UP,
+        right,
+        0.31 * s,
+        0.012 * s,
+        0.095 * s,
+      );
+      woodBucket.setHexColor('#79543A');
+      for (const side of [-1, 1]) {
+        woodBucket.addOrientedBox(
+          {
+            x: p.x + right.x * side * 0.132 * s,
+            y: p.y + 0.105 * s,
+            z: p.z + right.z * side * 0.132 * s,
+          },
+          fwd,
+          UP,
+          right,
+          0.37 * s,
+          0.018 * s,
+          0.014 * s,
+        );
+      }
+      for (const station of [-0.19, 0.19]) {
+        woodBucket.addOrientedBox(
+          {
+            x: p.x + fwd.x * station * s,
+            y: p.y + 0.12 * s,
+            z: p.z + fwd.z * station * s,
+          },
+          right,
+          UP,
+          fwd,
+          0.115 * s,
+          0.014 * s,
+          0.018 * s,
+        );
+      }
+      // Narrow plank seams and a pair of oars give the shallow hull a hand-built finish.
+      woodBucket.setHexColor('#3E3028');
+      for (const side of [-0.055, 0, 0.055]) {
+        const x = p.x + right.x * side * s;
+        const z = p.z + right.z * side * s;
+        woodBucket.addBeam(
+          { x: x - fwd.x * 0.28 * s, y: p.y + 0.108 * s, z: z - fwd.z * 0.28 * s },
+          { x: x + fwd.x * 0.28 * s, y: p.y + 0.108 * s, z: z + fwd.z * 0.28 * s },
+          0.006 * s,
+        );
+      }
+      woodBucket.setHexColor('#76533A');
+      for (const side of [-1, 1]) {
+        const handleStart = {
+          x: p.x + right.x * side * 0.1 * s - fwd.x * 0.04 * s,
+          y: p.y + 0.14 * s,
+          z: p.z + right.z * side * 0.1 * s - fwd.z * 0.04 * s,
+        };
+        const handleEnd = {
+          x: p.x + right.x * side * 0.28 * s + fwd.x * 0.13 * s,
+          y: p.y + 0.09 * s,
+          z: p.z + right.z * side * 0.28 * s + fwd.z * 0.13 * s,
+        };
+        woodBucket.addBeam(handleStart, handleEnd, 0.009 * s);
+      }
       // 乌篷拱顶（两层错叠模拟竹篷弧度）
       roofBucket.setHexColor('#30414A');
       roofBucket.addOrientedBox(
@@ -2705,6 +2820,45 @@ function buildLifePropsGeometry(
         0.025 * s,
         0.095 * s,
       );
+      // Three segmented hoops form a faceted canopy silhouette with visible bamboo ribs.
+      woodBucket.setHexColor('#684A35');
+      for (const station of [-0.15, 0, 0.12]) {
+        for (let segment = 0; segment < 4; segment++) {
+          const sideA = -0.12 + segment * 0.06;
+          const sideB = sideA + 0.06;
+          const riseA = 0.225 + (0.12 - Math.abs(sideA)) * 0.42;
+          const riseB = 0.225 + (0.12 - Math.abs(sideB)) * 0.42;
+          woodBucket.addBeam(
+            {
+              x: p.x + fwd.x * station * s + right.x * sideA * s,
+              y: p.y + riseA * s,
+              z: p.z + fwd.z * station * s + right.z * sideA * s,
+            },
+            {
+              x: p.x + fwd.x * station * s + right.x * sideB * s,
+              y: p.y + riseB * s,
+              z: p.z + fwd.z * station * s + right.z * sideB * s,
+            },
+            0.009 * s,
+          );
+        }
+      }
+      roofBucket.setHexColor('#283940');
+      for (const side of [-1, 1]) {
+        roofBucket.addOrientedBox(
+          {
+            x: p.x + right.x * side * 0.125 * s,
+            y: p.y + 0.205 * s,
+            z: p.z - fwd.z * 0.03 * s,
+          },
+          fwd,
+          UP,
+          right,
+          0.19 * s,
+          0.012 * s,
+          0.012 * s,
+        );
+      }
     } else if (prop.kind === 'water_jar') {
       // 临街墙根青釉大水缸
       openingBucket.setHexColor('#FFFFFF');
@@ -2783,47 +2937,6 @@ function buildLifePropsGeometry(
           0.062 * s,
         );
       }
-    } else if (prop.kind === 'ridge_egret') {
-      // 屋脊栖息白鹭（两三笔铅白身躯 + 细墨嘴与细腿，严落屋脊）
-      openingBucket.setHexColor('#23282B');
-      openingBucket.addOrientedBox(
-        { x: p.x, y: p.y + 0.045 * s, z: p.z },
-        right,
-        UP,
-        fwd,
-        0.014 * s,
-        0.045 * s,
-        0.014 * s,
-      );
-      wallBucket.setHexColor('#F7F3EA');
-      wallBucket.addOrientedBox(
-        { x: p.x, y: p.y + 0.115 * s, z: p.z },
-        right,
-        UP,
-        fwd,
-        0.048 * s,
-        0.042 * s,
-        0.088 * s,
-      );
-      wallBucket.addOrientedBox(
-        { x: p.x + fwd.x * 0.068 * s, y: p.y + 0.185 * s, z: p.z + fwd.z * 0.068 * s },
-        right,
-        UP,
-        fwd,
-        0.026 * s,
-        0.042 * s,
-        0.032 * s,
-      );
-      // 细墨尖嘴
-      openingBucket.addOrientedBox(
-        { x: p.x + fwd.x * 0.115 * s, y: p.y + 0.205 * s, z: p.z + fwd.z * 0.115 * s },
-        right,
-        UP,
-        fwd,
-        0.008 * s,
-        0.008 * s,
-        0.034 * s,
-      );
     }
   }
 }

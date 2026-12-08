@@ -28,9 +28,6 @@ export interface CaptureBridge {
   applyEdits(
     edits: Array<{ op: 'add' | 'remove'; quadId: number; y: number; palette?: PaletteId }>,
   ): void;
-  setMode(mode: 'build' | 'tour'): void;
-  enterTour(): void;
-  gotoShot(id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6', tSec: number): boolean;
   setLook(yawDeg: number, pitchDeg: number): void;
   setImagery(
     flags: Partial<Record<'rain' | 'ripples' | 'petals' | 'fogCards' | 'smoke', boolean>>,
@@ -47,8 +44,6 @@ export interface CaptureHost {
   setBuildCameraPreset?(preset: 'default' | 'low' | 'back' | 'far'): void;
   setHoverPreview?(kind: 'build' | 'remove' | 'none'): void;
   triggerDemoPlace?(): boolean;
-  setViewMode(mode: 'build' | 'tour'): void;
-  gotoShot?(id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6', tSec: number): boolean;
   setImagery?(
     flags: Partial<Record<'rain' | 'ripples' | 'petals' | 'fogCards' | 'smoke', boolean>>,
   ): void;
@@ -94,15 +89,6 @@ export function attachCaptureBridge(host: CaptureHost): () => void {
     },
     applyEdits() {
       // M2 骨架重构接入后实现
-    },
-    setMode(mode) {
-      host.setViewMode(mode);
-    },
-    enterTour() {
-      host.setViewMode('tour');
-    },
-    gotoShot(id, tSec) {
-      return host.gotoShot ? host.gotoShot(id, tSec) : false;
     },
     setLook() {
       // M4 镜头导演接入后实现
