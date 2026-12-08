@@ -1,28 +1,29 @@
 import React from 'react';
 import {
-  BookOpen,
   Camera,
+  CloudFog,
+  CloudRain,
+  Download,
   Eraser,
   Hammer,
   Redo2,
   Shuffle,
+  Sun,
   Trash2,
   Undo2,
   Music2,
+  Upload,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import {
   CANONICAL_PALETTE_IDS,
   PALETTE_CATALOG,
-  WONDER_CATALOG,
   normalizePaletteId,
   type PaletteId,
   type ToolMode,
-  type WonderId,
-  type WonderMeta,
 } from '../game/types';
+import type { BuildEnvironmentSettings } from '../render/environmentSettings';
 
 export interface HudOverlayProps {
   palette: PaletteId;
@@ -31,26 +32,26 @@ export interface HudOverlayProps {
   musicEnabled: boolean;
   photoMode: boolean;
   showPhotoHint: boolean;
-  codexOpen: boolean;
-  unlockedWonders: WonderId[];
   blockCount: number;
   canUndo: boolean;
   canRedo: boolean;
   undoCount: number;
   redoCount: number;
-  activeToast: WonderMeta | null;
+  fileNotice: { message: string; isError: boolean } | null;
+  environmentSettings: BuildEnvironmentSettings;
   onSelectPalette: (palette: PaletteId) => void;
   onSelectToolMode: (mode: ToolMode) => void;
+  onEnvironmentSettingsChange: (update: Partial<BuildEnvironmentSettings>) => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
   onEnterPhotoMode: () => void;
   onExitPhotoMode: () => void;
-  onToggleCodex: () => void;
-  onCloseCodex: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onRandomIsland: () => void;
   onClearIsland: () => void;
+  onSaveIsland: () => void;
+  onLoadIslandFile: (file: File) => void | Promise<void>;
 }
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -60,27 +61,29 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   musicEnabled,
   photoMode,
   showPhotoHint,
-  codexOpen,
-  unlockedWonders,
   blockCount,
   canUndo,
   canRedo,
   undoCount,
   redoCount,
-  activeToast,
+  fileNotice,
+  environmentSettings,
   onSelectPalette,
   onSelectToolMode,
+  onEnvironmentSettingsChange,
   onToggleMute,
   onToggleMusic,
   onEnterPhotoMode,
   onExitPhotoMode,
-  onToggleCodex,
-  onCloseCodex,
   onUndo,
   onRedo,
   onRandomIsland,
   onClearIsland,
+  onSaveIsland,
+  onLoadIslandFile,
 }) => {
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const [environmentPanelOpen, setEnvironmentPanelOpen] = React.useState(false);
   const activePaletteId = normalizePaletteId(palette);
   const activePaletteSpec = PALETTE_CATALOG[activePaletteId];
 
@@ -90,6 +93,27 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     'border border-[#2A2218]/28 bg-[#E6D9BE]/94 text-[#2A2218] shadow-[0_10px_28px_rgba(42,34,24,0.14)]';
   const mutedText = 'text-[#5D5140]';
   const subtleDivider = 'bg-[#2A2218]/18';
+  const setSunDirectionFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
+    const y = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
+    onEnvironmentSettingsChange({
+      sunAzimuthDeg: x * 360 - 180,
+      sunElevationDeg: 80 - y * 70,
+    });
+  };
+  const handleDirectionKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 10 : 5;
+    let azimuth = environmentSettings.sunAzimuthDeg;
+    let elevation = environmentSettings.sunElevationDeg;
+    if (event.key === 'ArrowLeft') azimuth -= step;
+    else if (event.key === 'ArrowRight') azimuth += step;
+    else if (event.key === 'ArrowUp') elevation += step;
+    else if (event.key === 'ArrowDown') elevation -= step;
+    else return;
+    event.preventDefault();
+    onEnvironmentSettingsChange({ sunAzimuthDeg: azimuth, sunElevationDeg: elevation });
+  };
 
   // Pure Photo Mode: 100% unobstructed canvas, tap anywhere to restore
   if (photoMode) {
@@ -119,9 +143,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   return (
     <div className="font-editorial pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
-      {/* 顶行：题款、图鉴、音频控制 */}
+      {/* 顶行：题款、建造状态与音频控制 */}
       <div className="flex items-start justify-between gap-3">
-        {/* 左上角：宋画册页竖排题款「口袋江南」+ 朱文印 + 轻量图鉴入口 */}
+        {/* 左上角：宋画册页竖排题款与朱文印 */}
         <div className="pointer-events-auto relative flex items-start gap-3">
           {/* 竖排题款与下方朱文印（落于左上绢本留白区） */}
           <div className="flex flex-col items-center gap-1.5 select-none">
@@ -140,113 +164,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </span>
           </div>
 
-          {/* 淡墨线框：奇观图鉴 + 实时块数/撤销状态 */}
-          <div className="mt-0.5 flex flex-col items-start gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleCodex}
-                  aria-expanded={codexOpen}
-                  aria-label={`奇观图鉴，已解锁 ${unlockedWonders.length} / 4`}
-                  className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.12em] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-[#C2452F] ${
-                    codexOpen
-                      ? 'border border-[#C2452F] bg-[#C2452F]/10 text-[#9E311E]'
-                      : inkLineBtn
-                  }`}
-                >
-                  <BookOpen className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden sm:inline">奇观图鉴</span>
-                  <span className="tabular-nums font-semibold">
-                    {unlockedWonders.length}/4
-                  </span>
-                </button>
-
-                {/* 轻量墨字实时状态（无边框卡片） */}
-                <div className="hidden items-center gap-1.5 text-[11px] tracking-[0.08em] text-[#5D5140] sm:flex">
-                  <span data-testid="voxel-count" className="tabular-nums">
-                    {blockCount} 块
-                  </span>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <span
-                    data-testid="undo-status"
-                    className="tabular-nums"
-                    title={`可撤销 ${undoCount} 步，可重做 ${redoCount} 步`}
-                  >
-                    {canUndo ? `可撤 ${undoCount} 步` : '未改动'}
-                  </span>
-                </div>
-              </div>
-
-              {/* 展开式江南奇观图鉴 */}
-              {codexOpen && (
-                <div
-                  role="dialog"
-                  aria-label="江南奇观图鉴"
-                  className={`w-[min(320px,calc(100vw-48px))] rounded-[4px] p-4 transition-all duration-200 ${popoverSurface}`}
-                >
-                  <div className="mb-3 flex items-center justify-between border-b border-[#2A2218]/14 pb-2">
-                    <div>
-                      <h2 className="font-editorial text-sm font-semibold tracking-[0.18em]">
-                        江南奇观图鉴
-                      </h2>
-                      <p className={`mt-0.5 text-[11px] ${mutedText}`}>
-                        顺水势筑台基与屋宇，触发拓扑奇景（当前 {blockCount} 块）
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onCloseCodex}
-                      aria-label="关闭奇观图鉴"
-                      className="flex h-7 w-7 items-center justify-center rounded-[2px] transition-colors hover:bg-[#2A2218]/10"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  <div className="space-y-2">
-                    {WONDER_CATALOG.map((w) => {
-                      const unlocked = unlockedWonders.includes(w.id);
-                      return (
-                        <div
-                          key={w.id}
-                          className={`flex items-start gap-3 rounded-[3px] border px-2.5 py-2 transition-colors ${
-                            unlocked
-                              ? 'border-[#2A2218]/20 bg-[#2A2218]/5'
-                              : 'border-[#2A2218]/10 opacity-75'
-                          }`}
-                        >
-                          <div
-                            className={`font-editorial mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border text-xs font-semibold tracking-widest ${
-                              unlocked
-                                ? 'border-[#C2452F] bg-[#C2452F] text-[#F7F1E3]'
-                                : 'border-[#2A2218]/25 text-[#7A6E5C]'
-                            }`}
-                          >
-                            {w.sealText}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="font-editorial text-sm font-semibold tracking-wider">
-                                《{w.title}》
-                              </span>
-                              <span
-                                className={`whitespace-nowrap text-[11px] ${
-                                  unlocked ? 'text-[#A63420]' : mutedText
-                                }`}
-                              >
-                                {unlocked ? '已点亮' : '未邂逅'}
-                              </span>
-                            </div>
-                            <p className={`mt-0.5 text-[11px] ${mutedText}`}>
-                              {unlocked ? w.subtitle : w.hint}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+          {/* 实时建造状态 */}
+          <div className="mt-0.5 hidden items-center gap-1.5 text-[11px] tracking-[0.08em] text-[#5D5140] sm:flex">
+            <span data-testid="voxel-count" className="tabular-nums">
+              {blockCount} 块
+            </span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span
+              data-testid="undo-status"
+              className="tabular-nums"
+              title={`可撤销 ${undoCount} 步，可重做 ${redoCount} 步`}
+            >
+              {canUndo ? `可撤 ${undoCount} 步` : '未改动'}
+            </span>
           </div>
         </div>
 
@@ -277,6 +207,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <Music2 className="h-4 w-4" />
           </button>
 
+          <button
+            type="button"
+            onClick={() => setEnvironmentPanelOpen((open) => !open)}
+            aria-label={environmentPanelOpen ? '关闭光照与天气设置' : '光照与天气设置'}
+            aria-expanded={environmentPanelOpen}
+            title="调节日光方向、雨量与雾度"
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] transition-colors duration-150 ${
+              environmentPanelOpen ? 'border border-[#C2452F]/55 bg-[#C2452F]/10 text-[#9E311E]' : inkLineBtn
+            }`}
+          >
+            <Sun className="h-4 w-4" />
+          </button>
+
           {/* 拍照留影（淡墨线框） */}
           <button
             type="button"
@@ -292,24 +235,116 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       </div>
 
-      {/* 奇观初次解锁朱文印章提示 */}
-      {activeToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`animate-seal-pop pointer-events-none fixed top-20 left-1/2 z-30 flex items-center gap-3 rounded-[4px] px-4 py-2.5 ${popoverSurface}`}
+      {environmentPanelOpen && (
+        <section
+          aria-label="光照与天气设置"
+          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 w-[min(19rem,calc(100vw-2rem))] rounded-[4px] p-3 sm:right-6 ${popoverSurface}`}
         >
-          <div className="font-editorial flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-[#9E311E] bg-[#C2452F] text-sm font-bold tracking-widest text-[#F8F1E1]">
-            {activeToast.sealText}
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-xs font-semibold tracking-[0.16em]">光照与天气</h2>
+            <span className={`text-[10px] tracking-[0.08em] ${mutedText}`}>实时生效</span>
           </div>
-          <div className="pr-1">
-            <div className="flex items-center gap-2">
-              <span className="font-editorial text-sm font-semibold tracking-[0.16em]">
-                邂逅奇观 · 《{activeToast.title}》
+
+          <div className="mb-3">
+            <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5"><Sun className="h-3.5 w-3.5" />日光方向</span>
+              <span className={mutedText}>
+                {Math.round(environmentSettings.sunAzimuthDeg)}° / {Math.round(environmentSettings.sunElevationDeg)}°
               </span>
             </div>
-            <p className={`mt-0.5 text-xs ${mutedText}`}>{activeToast.subtitle}</p>
+            <div
+              role="group"
+              aria-label="日光方向控制板，可用方向键调整"
+              tabIndex={0}
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                setSunDirectionFromPointer(event);
+              }}
+              onPointerMove={(event) => {
+                if (event.buttons !== 0) setSunDirectionFromPointer(event);
+              }}
+              onKeyDown={handleDirectionKeyDown}
+              className="relative h-24 touch-none overflow-hidden rounded-[3px] border border-[#2A2218]/28 bg-[#8BA6A2]/35 focus-visible:outline-2 focus-visible:outline-[#C2452F]"
+            >
+              <div aria-hidden="true" className="absolute inset-0 grid grid-cols-3 grid-rows-3">
+                {Array.from({ length: 9 }, (_, index) => (
+                  <span key={index} className="border border-[#2A2218]/10" />
+                ))}
+              </div>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#F8E8B4] bg-[#C2452F] shadow-[0_1px_5px_rgba(42,34,24,0.42)]"
+                style={{
+                  left: `${8 + ((environmentSettings.sunAzimuthDeg + 180) / 360) * 84}%`,
+                  top: `${8 + ((80 - environmentSettings.sunElevationDeg) / 70) * 84}%`,
+                }}
+              />
+            </div>
+            <p className={`mt-1 text-[10px] tracking-[0.04em] ${mutedText}`}>拖动光点；方向键微调，Shift 加速</p>
           </div>
+
+          <label className="mb-3 block">
+            <span className="mb-1 flex items-center justify-between text-[11px]">
+              <span>光照强度</span>
+              <span className={mutedText}>{environmentSettings.lightIntensity.toFixed(2)}×</span>
+            </span>
+            <input
+              aria-label="光照强度"
+              type="range"
+              min="0"
+              max="1.5"
+              step="0.01"
+              value={environmentSettings.lightIntensity}
+              onChange={(event) => onEnvironmentSettingsChange({ lightIntensity: Number(event.currentTarget.value) })}
+              className="h-4 w-full cursor-pointer accent-[#C2452F]"
+            />
+          </label>
+
+          <label className="mb-3 block">
+            <span className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5"><CloudRain className="h-3.5 w-3.5" />雨量</span>
+              <span className={mutedText}>{Math.round(environmentSettings.rainIntensity * 100)}%</span>
+            </span>
+            <input
+              aria-label="雨量"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={environmentSettings.rainIntensity}
+              onChange={(event) => onEnvironmentSettingsChange({ rainIntensity: Number(event.currentTarget.value) })}
+              className="h-4 w-full cursor-pointer accent-[#C2452F]"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5"><CloudFog className="h-3.5 w-3.5" />雾度</span>
+              <span className={mutedText}>{Math.round(environmentSettings.fogIntensity * 100)}%</span>
+            </span>
+            <input
+              aria-label="雾度"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={environmentSettings.fogIntensity}
+              onChange={(event) => onEnvironmentSettingsChange({ fogIntensity: Number(event.currentTarget.value) })}
+              className="h-4 w-full cursor-pointer accent-[#C2452F]"
+            />
+          </label>
+        </section>
+      )}
+
+      {fileNotice && (
+        <div
+          role={fileNotice.isError ? 'alert' : 'status'}
+          aria-live={fileNotice.isError ? 'assertive' : 'polite'}
+          className={`pointer-events-none fixed top-20 left-1/2 z-30 -translate-x-1/2 rounded-[4px] px-4 py-2.5 text-sm ${popoverSurface} ${
+            fileNotice.isError ? 'border-[#C2452F] text-[#9E311E]' : ''
+          }`}
+        >
+          {fileNotice.message}
         </div>
       )}
 
@@ -454,6 +489,43 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               >
                 <Redo2 className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden lg:inline">重做</span>
+              </button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,text/plain"
+              className="hidden"
+              aria-label="选择 TXT 存档"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file) onLoadIslandFile(file);
+              }}
+            />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="btn-save"
+                onClick={onSaveIsland}
+                aria-label="保存 TXT 存档"
+                title="下载当前建模数据为 TXT 文件"
+                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 sm:px-3 ${inkLineBtn}`}
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>保存</span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-load"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="加载 TXT 存档"
+                title="选择 TXT 文件并加载建模数据"
+                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] transition-colors duration-150 sm:px-3 ${inkLineBtn}`}
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" />
+                <span>加载</span>
               </button>
             </div>
 

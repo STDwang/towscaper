@@ -123,6 +123,81 @@ test('[05-7.1] 台基实心：每个未被房屋占据的台基格顶面中心�
   assert.equal(violations.length, 0, `台基实心校验失败 (${violations.length} 处):\n${violations.slice(0, 6).join('\n')}`);
 });
 
+test('[05-7.2] 临水台基拱洞：拱洞中心没有外墙三角形覆盖', () => {
+  let candidate:
+    | {
+        meshCase: MeshCase;
+        edge: (typeof CASES)[number]['skeleton']['plinths'][number]['waterEdges'][number];
+      }
+    | undefined;
+
+  for (const meshCase of CASES) {
+    for (const plinth of meshCase.skeleton.plinths) {
+      for (const edge of plinth.waterEdges) {
+        const len = Math.hypot(edge.b.x - edge.a.x, edge.b.z - edge.a.z);
+        if (!edge.hasDock && len >= 0.7 && (plinth.quadId + edge.edgeIdx) % 3 === 0) {
+          candidate = { meshCase, edge };
+          break;
+        }
+      }
+      if (candidate) break;
+    }
+    if (candidate) break;
+  }
+  assert.ok(candidate, '测试场景中没有可验证的临水拱洞');
+
+  const { meshCase, edge } = candidate;
+  const built = buildMiniatureLook(meshCase.skeleton, meshCase.grid);
+  const plinthMesh = collectMeshes(built.group).find((mesh) => mesh.name === 'miniature-plinth');
+  assert.ok(plinthMesh, '未找到台基几何');
+
+  const dx = edge.b.x - edge.a.x;
+  const dz = edge.b.z - edge.a.z;
+  const len = Math.hypot(dx, dz);
+  const radius = Math.min(len * 0.23, 0.22);
+  const centerX = len * 0.5;
+  const centerY = -0.01;
+  const position = plinthMesh.geometry.getAttribute('position');
+  const index = plinthMesh.geometry.getIndex();
+  const triangleCount = index ? index.count / 3 : position.count / 3;
+  let covered = false;
+
+  for (let triangle = 0; triangle < triangleCount; triangle++) {
+    const vertexIndices = [0, 1, 2].map((offset) =>
+      index ? index.getX(triangle * 3 + offset) : triangle * 3 + offset,
+    );
+    const points = vertexIndices.map((vertex) => {
+      const x = position.getX(vertex) - edge.a.x;
+      const z = position.getZ(vertex) - edge.a.z;
+      return {
+        along: (x * dx + z * dz) / len,
+        planeDistance: Math.abs(x * edge.outward.x + z * edge.outward.z),
+        y: position.getY(vertex),
+      };
+    });
+    if (points.some((point) => point.planeDistance > 0.003)) continue;
+    if (
+      pointInTri2D(
+        centerX,
+        centerY,
+        points[0].along,
+        points[0].y,
+        points[1].along,
+        points[1].y,
+        points[2].along,
+        points[2].y,
+      )
+    ) {
+      covered = true;
+      break;
+    }
+  }
+
+  built.dispose();
+  assert.ok(centerY < -0.03 + radius, '测试点必须位于拱洞内');
+  assert.equal(covered, false, '拱洞中心仍被台基外墙三角形覆盖');
+});
+
 test('[05-7.1] 屋面水密与无退化三角形：屋面网格无面积 < 1e-6 的退化面且无重复面', () => {
   const violations: string[] = [];
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();

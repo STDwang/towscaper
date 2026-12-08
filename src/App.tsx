@@ -1,20 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HudOverlay } from './components/HudOverlay';
+import { DEFAULT_PALETTE_ID, type PaletteId, type ToolMode } from './game/types';
 import {
-  DEFAULT_PALETTE_ID,
-  WONDER_CATALOG,
-  type PaletteId,
-  type ToolMode,
-  type WonderId,
-  type WonderMeta,
-} from './game/types';
+  DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
+  normalizeBuildEnvironmentSettings,
+  type BuildEnvironmentSettings,
+} from './render/environmentSettings';
 import { JiangnanEngine } from './scene/JiangnanEngine';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<JiangnanEngine | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const photoHintTimerRef = useRef<number | null>(null);
+  const fileNoticeTimerRef = useRef<number | null>(null);
 
   const [palette, setPalette] = useState<PaletteId>(DEFAULT_PALETTE_ID);
   const [toolMode, setToolMode] = useState<ToolMode>('build');
@@ -22,14 +20,15 @@ export default function App() {
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [photoMode, setPhotoMode] = useState(false);
   const [showPhotoHint, setShowPhotoHint] = useState(false);
-  const [codexOpen, setCodexOpen] = useState(false);
-  const [unlockedWonders, setUnlockedWonders] = useState<WonderId[]>([]);
   const [blockCount, setBlockCount] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
-  const [activeToast, setActiveToast] = useState<WonderMeta | null>(null);
+  const [fileNotice, setFileNotice] = useState<{ message: string; isError: boolean } | null>(null);
+  const [environmentSettings, setEnvironmentSettings] = useState<BuildEnvironmentSettings>(
+    DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
+  );
 
   // Mount Three.js engine once in isolated sibling ref container so HUD state never rebuilds WebGL
   useEffect(() => {
@@ -43,41 +42,27 @@ export default function App() {
     const engine = new JiangnanEngine(mountEl, {
       onStatsChange: ({
         blockCount: count,
-        unlockedWonders: wonders,
         canUndo: nextCanUndo,
         canRedo: nextCanRedo,
         undoCount: nextUndoCount,
         redoCount: nextRedoCount,
       }) => {
         setBlockCount(count);
-        setUnlockedWonders(wonders);
         setCanUndo(nextCanUndo);
         setCanRedo(nextCanRedo);
         setUndoCount(nextUndoCount);
         setRedoCount(nextRedoCount);
         document.body.dataset.blocks = String(count);
-        document.body.dataset.wonders = String(wonders.length);
         document.body.dataset.canUndo = String(nextCanUndo);
         document.body.dataset.canRedo = String(nextCanRedo);
         document.body.dataset.undoCount = String(nextUndoCount);
-      },
-      onWonderUnlock: (wonderId, wonders) => {
-        setUnlockedWonders(wonders);
-        const meta = WONDER_CATALOG.find((w) => w.id === wonderId) ?? null;
-        if (meta) {
-          setActiveToast(meta);
-          if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-          toastTimerRef.current = window.setTimeout(() => {
-            setActiveToast(null);
-          }, 3400);
-        }
       },
     });
     engineRef.current = engine;
 
     return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (photoHintTimerRef.current) window.clearTimeout(photoHintTimerRef.current);
+      if (fileNoticeTimerRef.current) window.clearTimeout(fileNoticeTimerRef.current);
       engine.dispose();
       engineRef.current = null;
     };
@@ -110,8 +95,6 @@ export default function App() {
         if (photoMode) {
           setPhotoMode(false);
           engineRef.current?.setPhotoMode(false);
-        } else if (codexOpen) {
-          setCodexOpen(false);
         }
       } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -126,7 +109,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [photoMode, codexOpen]);
+  }, [photoMode]);
 
   const handleSelectPalette = useCallback((next: PaletteId) => {
     setPalette(next);
@@ -136,6 +119,14 @@ export default function App() {
   const handleSelectToolMode = useCallback((mode: ToolMode) => {
     setToolMode(mode);
     engineRef.current?.setToolMode(mode);
+  }, []);
+
+  const handleEnvironmentSettingsChange = useCallback((update: Partial<BuildEnvironmentSettings>) => {
+    setEnvironmentSettings((current) => {
+      const next = normalizeBuildEnvironmentSettings({ ...current, ...update });
+      engineRef.current?.setEnvironmentSettings(next);
+      return next;
+    });
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -155,7 +146,6 @@ export default function App() {
   }, []);
 
   const handleEnterPhotoMode = useCallback(() => {
-    setCodexOpen(false);
     setPhotoMode(true);
     setShowPhotoHint(true);
     engineRef.current?.setPhotoMode(true);
@@ -171,12 +161,10 @@ export default function App() {
     engineRef.current?.setPhotoMode(false);
   }, []);
 
-  const handleToggleCodex = useCallback(() => {
-    setCodexOpen((prev) => !prev);
-  }, []);
-
-  const handleCloseCodex = useCallback(() => {
-    setCodexOpen(false);
+  const showFileNotice = useCallback((message: string, isError = false) => {
+    setFileNotice({ message, isError });
+    if (fileNoticeTimerRef.current) window.clearTimeout(fileNoticeTimerRef.current);
+    fileNoticeTimerRef.current = window.setTimeout(() => setFileNotice(null), 3600);
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -195,6 +183,47 @@ export default function App() {
     engineRef.current?.clearIsland();
   }, []);
 
+  const handleSaveIsland = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) {
+      showFileNotice('场景尚未准备好，暂时无法保存。', true);
+      return;
+    }
+
+    try {
+      const blob = new Blob([engine.exportIslandText()], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `口袋江南-${new Date().toISOString().slice(0, 10)}.txt`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showFileNotice('建模数据已下载为 TXT。');
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      showFileNotice(`保存失败：${detail}`, true);
+    }
+  }, [showFileNotice]);
+
+  const handleLoadIslandFile = useCallback(async (file: File) => {
+    const engine = engineRef.current;
+    if (!engine) {
+      showFileNotice('场景尚未准备好，暂时无法加载。', true);
+      return;
+    }
+
+    try {
+      const loaded = engine.importIslandText(await file.text());
+      if (!loaded) throw new Error('文件内容无法识别为有效存档。');
+      showFileNotice(`已加载「${file.name}」。`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      showFileNotice(`加载失败：${detail}`, true);
+    }
+  }, [showFileNotice]);
+
   return (
     <main className="relative h-full w-full overflow-hidden">
       {/* Isolated full-bleed WebGL canvas container (never reconciled by React HUD updates) */}
@@ -212,26 +241,26 @@ export default function App() {
         musicEnabled={musicEnabled}
         photoMode={photoMode}
         showPhotoHint={showPhotoHint}
-        codexOpen={codexOpen}
-        unlockedWonders={unlockedWonders}
         blockCount={blockCount}
         canUndo={canUndo}
         canRedo={canRedo}
         undoCount={undoCount}
         redoCount={redoCount}
-        activeToast={activeToast}
+        fileNotice={fileNotice}
+        environmentSettings={environmentSettings}
         onSelectPalette={handleSelectPalette}
         onSelectToolMode={handleSelectToolMode}
+        onEnvironmentSettingsChange={handleEnvironmentSettingsChange}
         onToggleMute={handleToggleMute}
         onToggleMusic={handleToggleMusic}
         onEnterPhotoMode={handleEnterPhotoMode}
         onExitPhotoMode={handleExitPhotoMode}
-        onToggleCodex={handleToggleCodex}
-        onCloseCodex={handleCloseCodex}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onRandomIsland={handleRandomIsland}
         onClearIsland={handleClearIsland}
+        onSaveIsland={handleSaveIsland}
+        onLoadIslandFile={handleLoadIslandFile}
       />
     </main>
   );

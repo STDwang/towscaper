@@ -787,9 +787,107 @@ function projectPointToSegmentXZ(p: Vec3, a: Vec3, b: Vec3): Vec3 {
  *   外轮廓环加外挑 0.03、厚 0.05 的压顶石；
  * - 被房屋占据的台基格：不铺石板与压顶，沿临水边加墙根勒脚（高 0.09、外凸 0.015）；
  * - 侧面驳岸仅沿外轮廓环（waterEdges）生成，由顶面 0.36 下探至水面以下 -0.30；
- * - 每隔 3 段非河埠头临水侧面在水线处加半圆暗拱（深色凹陷，不镂空）；
+ * - 每隔 3 段非河埠头临水侧面切出贯通台基的半圆拱洞；
  * - R2 河埠头石阶宽为边长 60% 居中，由台基顶面逐级下探至水面以下 -0.10。
  */
+function addPlinthArchOpening(
+  stoneBucket: GeometryBucket,
+  openingBucket: GeometryBucket,
+  a: Vec3,
+  b: Vec3,
+  topY: number,
+  baseY: number,
+  outward: Vec3,
+  radius: number,
+): void {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4 || radius <= 0) return;
+
+  const right: Vec3 = { x: dx / len, y: 0, z: dz / len };
+  const crossDot = (-dz) * outward.x + dx * outward.z;
+  const archBaseY = -0.03;
+  const leftT = 0.5 - radius / len;
+  const rightT = 0.5 + radius / len;
+  const wallPoint = (t: number, y: number, inset = 0): Vec3 => ({
+    x: a.x + dx * t - outward.x * inset,
+    y,
+    z: a.z + dz * t - outward.z * inset,
+  });
+  const addOutsideQuad = (p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) => {
+    if (crossDot >= 0) {
+      stoneBucket.addQuad(p0, p1, p2, p3, outward);
+    } else {
+      stoneBucket.addQuad(p1, p0, p3, p2, outward);
+    }
+  };
+  const inset = 0.12;
+  const leftBottom = wallPoint(leftT, baseY);
+  const rightBottom = wallPoint(rightT, baseY);
+  const leftSpring = wallPoint(leftT, archBaseY);
+  const rightSpring = wallPoint(rightT, archBaseY);
+  const leftBottomInner = wallPoint(leftT, baseY, inset);
+  const rightBottomInner = wallPoint(rightT, baseY, inset);
+  const leftSpringInner = wallPoint(leftT, archBaseY, inset);
+  const rightSpringInner = wallPoint(rightT, archBaseY, inset);
+
+  addOutsideQuad(
+    wallPoint(0, baseY),
+    leftBottom,
+    wallPoint(leftT, topY),
+    wallPoint(0, topY),
+  );
+  addOutsideQuad(
+    rightBottom,
+    wallPoint(1, baseY),
+    wallPoint(1, topY),
+    wallPoint(rightT, topY),
+  );
+
+  openingBucket.addQuad(leftBottom, leftSpring, leftSpringInner, leftBottomInner, right);
+  openingBucket.addQuad(
+    rightBottom,
+    rightSpring,
+    rightSpringInner,
+    rightBottomInner,
+    { x: -right.x, y: 0, z: -right.z },
+  );
+  openingBucket.addQuad(
+    leftBottom,
+    rightBottom,
+    rightBottomInner,
+    leftBottomInner,
+    UP,
+  );
+
+  const segments = 10;
+  for (let i = 0; i < segments; i++) {
+    const theta0 = Math.PI - (i / segments) * Math.PI;
+    const theta1 = Math.PI - ((i + 1) / segments) * Math.PI;
+    const t0 = 0.5 + Math.cos(theta0) * (radius / len);
+    const t1 = 0.5 + Math.cos(theta1) * (radius / len);
+    const p0 = wallPoint(t0, archBaseY + Math.sin(theta0) * radius);
+    const p1 = wallPoint(t1, archBaseY + Math.sin(theta1) * radius);
+    addOutsideQuad(p0, p1, wallPoint(t1, topY), wallPoint(t0, topY));
+
+    const p0Inner = wallPoint(t0, p0.y, inset);
+    const p1Inner = wallPoint(t1, p1.y, inset);
+    const thetaMid = (theta0 + theta1) * 0.5;
+    openingBucket.addQuad(
+      p0,
+      p1,
+      p1Inner,
+      p0Inner,
+      {
+        x: -Math.cos(thetaMid) * right.x,
+        y: -Math.sin(thetaMid),
+        z: -Math.cos(thetaMid) * right.z,
+      },
+    );
+  }
+}
+
 function buildPlinthGeometry(
   plinth: Plinth,
   isOccupied: boolean,
@@ -827,35 +925,58 @@ function buildPlinthGeometry(
     const outward = we.outward;
     const midX = (we.a.x + we.b.x) * 0.5;
     const midZ = (we.a.z + we.b.z) * 0.5;
+    const hasArchOpening =
+      !we.hasDock && len >= 0.7 && (plinth.quadId + we.edgeIdx) % 3 === 0;
+    const archRadius = hasArchOpening ? Math.min(len * 0.23, 0.22) : 0;
 
-    // 外侧面驳岸（从 0.36 下探至 -0.30），按 outward 校验正面绕序
-    const aTop: Vec3 = { x: we.a.x, y: plinth.height, z: we.a.z };
-    const bTop: Vec3 = { x: we.b.x, y: plinth.height, z: we.b.z };
-    const aBot: Vec3 = { x: we.a.x, y: baseDepth, z: we.a.z };
-    const bBot: Vec3 = { x: we.b.x, y: baseDepth, z: we.b.z };
-    // (bBot - aBot) x (bTop - aBot) = (dx, 0, dz) x (dx, h, dz) = (-dz*h, 0, dx*h)
-    const crossDot = (-dz) * outward.x + dx * outward.z;
-    if (crossDot >= 0) {
-      stoneBucket.addQuad(aBot, bBot, bTop, aTop, outward);
+    if (hasArchOpening) {
+      addPlinthArchOpening(
+        stoneBucket,
+        openingBucket,
+        we.a,
+        we.b,
+        plinth.height,
+        baseDepth,
+        outward,
+        archRadius,
+      );
     } else {
-      stoneBucket.addQuad(bBot, aBot, aTop, bTop, outward);
+      // 外侧面驳岸（从 0.36 下探至 -0.30），按 outward 校验正面绕序
+      const aTop: Vec3 = { x: we.a.x, y: plinth.height, z: we.a.z };
+      const bTop: Vec3 = { x: we.b.x, y: plinth.height, z: we.b.z };
+      const aBot: Vec3 = { x: we.a.x, y: baseDepth, z: we.a.z };
+      const bBot: Vec3 = { x: we.b.x, y: baseDepth, z: we.b.z };
+      // (bBot - aBot) x (bTop - aBot) = (dx, 0, dz) x (dx, h, dz) = (-dz*h, 0, dx*h)
+      const crossDot = (-dz) * outward.x + dx * outward.z;
+      if (crossDot >= 0) {
+        stoneBucket.addQuad(aBot, bBot, bTop, aTop, outward);
+      } else {
+        stoneBucket.addQuad(bBot, aBot, aTop, bTop, outward);
+      }
     }
 
     // F2 岸线留白（宽 0.055）+ 外侧略深水色带（宽 0.095，docs/06 第 3.5 节传统水岸画法，不进墨线缓冲）
     const yShore = 0.012;
-    const w0 = 0.005;
-    const w1 = 0.06;
-    const w2 = 0.16;
-    const swA0x = we.a.x + outward.x * w0, swA0z = we.a.z + outward.z * w0;
-    const swB0x = we.b.x + outward.x * w0, swB0z = we.b.z + outward.z * w0;
-    const swA1x = we.a.x + outward.x * w1, swA1z = we.a.z + outward.z * w1;
-    const swB1x = we.b.x + outward.x * w1, swB1z = we.b.z + outward.z * w1;
-    const swA2x = we.a.x + outward.x * w2, swA2z = we.a.z + outward.z * w2;
-    const swB2x = we.b.x + outward.x * w2, swB2z = we.b.z + outward.z * w2;
-    shoreWhiteBucket.addUpwardTriRaw(swA0x, yShore, swA0z, swA1x, yShore, swA1z, swB1x, yShore, swB1z);
-    shoreWhiteBucket.addUpwardTriRaw(swA0x, yShore, swA0z, swB1x, yShore, swB1z, swB0x, yShore, swB0z);
-    shoreDeepBucket.addUpwardTriRaw(swA1x, yShore - 0.003, swA1z, swA2x, yShore - 0.003, swA2z, swB2x, yShore - 0.003, swB2z);
-    shoreDeepBucket.addUpwardTriRaw(swA1x, yShore - 0.003, swA1z, swB2x, yShore - 0.003, swB2z, swB1x, yShore - 0.003, swB1z);
+    const addShoreBand = (t0: number, t1: number) => {
+      const point = (t: number, offset: number) => ({
+        x: we.a.x + dx * t + outward.x * offset,
+        z: we.a.z + dz * t + outward.z * offset,
+      });
+      const a0 = point(t0, 0.005), b0 = point(t1, 0.005);
+      const a1 = point(t0, 0.06), b1 = point(t1, 0.06);
+      const a2 = point(t0, 0.16), b2 = point(t1, 0.16);
+      shoreWhiteBucket.addUpwardTriRaw(a0.x, yShore, a0.z, a1.x, yShore, a1.z, b1.x, yShore, b1.z);
+      shoreWhiteBucket.addUpwardTriRaw(a0.x, yShore, a0.z, b1.x, yShore, b1.z, b0.x, yShore, b0.z);
+      shoreDeepBucket.addUpwardTriRaw(a1.x, yShore - 0.003, a1.z, a2.x, yShore - 0.003, a2.z, b2.x, yShore - 0.003, b2.z);
+      shoreDeepBucket.addUpwardTriRaw(a1.x, yShore - 0.003, a1.z, b2.x, yShore - 0.003, b2.z, b1.x, yShore - 0.003, b1.z);
+    };
+    if (hasArchOpening) {
+      const halfOpening = archRadius / len;
+      addShoreBand(0, 0.5 - halfOpening);
+      addShoreBand(0.5 + halfOpening, 1);
+    } else {
+      addShoreBand(0, 1);
+    }
 
     if (!isOccupied) {
       // 空台基外轮廓压顶石：外挑 0.03、厚 0.05（内收 0.05 盖住边缘，总进深 0.08）
@@ -897,40 +1018,6 @@ function buildPlinthGeometry(
           stepThick * 0.5,
           0.06,
         );
-      }
-    } else if (len >= 0.7 && (plinth.quadId + we.edgeIdx) % 3 === 0) {
-      // 4. 台基外侧面每隔 3 段在水线处开一个半圆暗拱（深色贴面凹陷，不镂空）
-      const archR = Math.min(len * 0.23, 0.22);
-      const archBaseY = -0.03;
-      const archOff = 0.009;
-      const cx = midX + outward.x * archOff;
-      const cz = midZ + outward.z * archOff;
-      const centerPt: Vec3 = { x: cx, y: archBaseY, z: cz };
-      const segs = 6;
-      for (let s = 0; s < segs; s++) {
-        const a0 = (s / segs) * Math.PI;
-        const a1 = ((s + 1) / segs) * Math.PI;
-        const p0: Vec3 = {
-          x: cx + right.x * (Math.cos(a0) * archR),
-          y: archBaseY + Math.sin(a0) * archR,
-          z: cz + right.z * (Math.cos(a0) * archR),
-        };
-        const p1: Vec3 = {
-          x: cx + right.x * (Math.cos(a1) * archR),
-          y: archBaseY + Math.sin(a1) * archR,
-          z: cz + right.z * (Math.cos(a1) * archR),
-        };
-        // 确保三角形法线指向 outward
-        const v1x = p0.x - centerPt.x, v1y = p0.y - centerPt.y, v1z = p0.z - centerPt.z;
-        const v2x = p1.x - centerPt.x, v2y = p1.y - centerPt.y, v2z = p1.z - centerPt.z;
-        const nx = v1y * v2z - v1z * v2y;
-        const ny = v1z * v2x - v1x * v2z;
-        const nz = v1x * v2y - v1y * v2x;
-        if (nx * outward.x + ny * outward.y + nz * outward.z >= 0) {
-          openingBucket.addTri(centerPt, p0, p1, outward);
-        } else {
-          openingBucket.addTri(centerPt, p1, p0, outward);
-        }
       }
     }
   }

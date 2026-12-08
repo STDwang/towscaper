@@ -85,6 +85,11 @@ import {
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
 import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
 import { getGalleryFixtureById } from '../skeleton/galleryFixtures';
+import {
+  DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
+  normalizeBuildEnvironmentSettings,
+  type BuildEnvironmentSettings,
+} from './environmentSettings';
 
 interface VoxelCoord {
   quadId: number;
@@ -113,7 +118,6 @@ export interface EngineOptions {
 
 export interface EngineStats {
   blockCount: number;
-  unlockedWonders: WonderId[];
   canUndo: boolean;
   canRedo: boolean;
   undoCount: number;
@@ -121,7 +125,6 @@ export interface EngineStats {
 }
 
 export interface EngineCallbacks {
-  onWonderUnlock: (wonder: WonderId, unlocked: WonderId[]) => void;
   onStatsChange: (stats: EngineStats) => void;
 }
 
@@ -287,6 +290,7 @@ export class JiangnanEngine {
   private rainPositions: Float32Array;
   private rainMat: THREE.LineBasicMaterial;
   private raindropTimer = 0;
+  private environmentSettings: BuildEnvironmentSettings = { ...DEFAULT_BUILD_ENVIRONMENT_SETTINGS };
 
   private skyLanternRoot = new THREE.Group();
   private skyLanterns: SkyLantern[] = [];
@@ -911,10 +915,9 @@ export class JiangnanEngine {
     );
   }
 
-  private emitStats(unlockedList = Array.from(this.unlockedWonders)): void {
+  private emitStats(): void {
     this.callbacks.onStatsChange({
       blockCount: this.grid.size,
-      unlockedWonders: unlockedList,
       canUndo: this.history.canUndo,
       canRedo: this.history.canRedo,
       undoCount: this.history.undoCount,
@@ -1356,12 +1359,10 @@ export class JiangnanEngine {
       }
     }
 
-    const unlockedList = Array.from(this.unlockedWonders);
-    this.emitStats(unlockedList);
+    this.emitStats();
 
     if (announceNewWonders && newlyUnlocked.length > 0) {
       this.audio.playWonderUnlock();
-      this.callbacks.onWonderUnlock(newlyUnlocked[0], unlockedList);
     }
   }
 
@@ -1479,42 +1480,50 @@ export class JiangnanEngine {
   }
 
   public importIslandText(text: string): boolean {
-    try {
-      const loaded = deserializeIsland(text);
-      this.islandSeed = loaded.seed;
-      this.quadGrid = createV2Grid(
-        loaded.seed,
-        loaded.version === 4 ? loaded.chunks : undefined,
-      );
-      this.rebuildSubtleWaterGrid();
-      this.rebuildWaterPickPlane();
-      const filtered: VoxelGrid = new Map();
-      const loadedVoxels =
-        loaded.version === 2
+    const loaded = deserializeIsland(text);
+    const nextQuadGrid = createV2Grid(
+      loaded.seed,
+      loaded.version === 4 ? loaded.chunks : undefined,
+    );
+    const loadedVoxels =
+      loaded.version === 2
+        ? remapLegacyIsland(
+            loaded,
+            generateIrregularQuadGrid(loaded.seed, V2_LEGACY_GRID_RINGS),
+            nextQuadGrid,
+          )
+        : loaded.version === 3
           ? remapLegacyIsland(
               loaded,
-              generateIrregularQuadGrid(loaded.seed, V2_LEGACY_GRID_RINGS),
-              this.quadGrid,
+              generateIrregularQuadGrid(loaded.seed, V2_GRID_RINGS),
+              nextQuadGrid,
             )
-          : loaded.version === 3
-            ? remapLegacyIsland(
-                loaded,
-                generateIrregularQuadGrid(loaded.seed, V2_GRID_RINGS),
-                this.quadGrid,
-              )
           : loaded.voxels;
-      for (const voxel of loadedVoxels.values()) {
-        if (this.inV2Bounds(voxel.quadId, voxel.y)) {
-          filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
-        }
+    const filtered: VoxelGrid = new Map();
+    for (const voxel of loadedVoxels.values()) {
+      if (
+        Number.isInteger(voxel.quadId) &&
+        voxel.quadId >= 0 &&
+        voxel.quadId < nextQuadGrid.quads.length &&
+        Number.isInteger(voxel.y) &&
+        voxel.y >= 0 &&
+        voxel.y < V2_MAX_LAYERS
+      ) {
+        filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
       }
-      this.history.clear();
-      this.loadIsland(filtered, false);
-      this.persistCurrentIsland();
-      return true;
-    } catch {
-      return false;
     }
+    if (filtered.size !== loadedVoxels.size) {
+      throw new Error('存档中包含超出有效画布范围的体素坐标，未加载。');
+    }
+
+    this.islandSeed = loaded.seed;
+    this.quadGrid = nextQuadGrid;
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.history.clear();
+    this.loadIsland(filtered, false);
+    this.persistCurrentIsland();
+    return true;
   }
 
   public applyCaptureEdits(
@@ -1871,12 +1880,19 @@ export class JiangnanEngine {
   private updateAtmosphereBlend(_blendDt: number): void {
     this.nightFactor = 0;
     this.scene.background = new THREE.Color('#D8CBAA');
-    this.scene.fog = null;
+    this.fog.color.copy(_dayBg);
+    this.fog.density = DAY_FOG_DENSITY * 3 * this.environmentSettings.fogIntensity;
+    this.scene.fog =
+      this.imageryFlags.fogCards && this.environmentSettings.fogIntensity > 0.001
+        ? this.fog
+        : null;
     this.skyDome.mesh.visible = false;
     this.waterSystem.group.visible = false;
     this.silkWater.setVisible(true);
     this.silkWater.update(this.elapsedTime);
-    this.rainLines.visible = false;
+    this.rainLines.visible =
+      this.imageryFlags.rain && this.environmentSettings.rainIntensity > 0.001;
+    this.rainMat.opacity = 0.34 * this.environmentSettings.rainIntensity;
     this.skyLanternRoot.visible = false;
     this.riverLanternRoot.visible = false;
     this.smokeRoot.visible = true;
@@ -1973,10 +1989,13 @@ export class JiangnanEngine {
 
       this.raindropTimer -= dt;
       if (this.raindropTimer <= 0) {
-        this.raindropTimer = 0.22 + this.rand() * 0.28;
-        const rx = (this.rand() - 0.5) * 12;
-        const rz = (this.rand() - 0.5) * 12;
-        this.spawnRipple(rx, rz, 1.45, 0.72);
+        const rain = this.environmentSettings.rainIntensity;
+        this.raindropTimer = 0.22 + this.rand() * 0.28 + (1 - rain) * 0.45;
+        if (this.imageryFlags.ripples) {
+          const rx = (this.rand() - 0.5) * 12;
+          const rz = (this.rand() - 0.5) * 12;
+          this.spawnRipple(rx, rz, 1.45, 0.72);
+        }
       }
     }
 
@@ -2029,16 +2048,7 @@ export class JiangnanEngine {
       this.controls.update();
       clampPanTargetHeight(this.controls.target, this.camera.position, this.islandBounds);
     }
-    this.keyLight.target.position.set(
-      this.controls.target.x,
-      this.controls.target.y,
-      this.controls.target.z,
-    );
-    this.keyLight.position.set(
-      this.controls.target.x + 14,
-      this.controls.target.y + 22,
-      this.controls.target.z + 12,
-    );
+    this.updateKeyLightPosition();
     this.extendCanvasToCamera();
 
     const t0 = performance.now();
@@ -2236,11 +2246,36 @@ export class JiangnanEngine {
   public setImagery(
     flags: Partial<Record<'rain' | 'ripples' | 'petals' | 'fogCards' | 'smoke', boolean>>,
   ): void {
-    if (flags.rain !== undefined) this.rainLines.visible = false;
+    if (flags.rain !== undefined) this.imageryFlags.rain = flags.rain;
     if (flags.ripples !== undefined) this.imageryFlags.ripples = flags.ripples;
     if (flags.petals !== undefined) this.imageryFlags.petals = flags.petals;
-    if (flags.fogCards !== undefined) this.imageryFlags.fogCards = false;
+    if (flags.fogCards !== undefined) this.imageryFlags.fogCards = flags.fogCards;
     if (flags.smoke !== undefined) this.smokeRoot.visible = flags.smoke;
+  }
+
+  public setEnvironmentSettings(settings: BuildEnvironmentSettings): void {
+    this.environmentSettings = normalizeBuildEnvironmentSettings(settings);
+    this.keyLight.intensity = 2.05 * this.environmentSettings.lightIntensity;
+    this.hemiLight.intensity = 0.72 * (0.2 + 0.8 * this.environmentSettings.lightIntensity);
+    this.rimLight.intensity = 0.36 * this.environmentSettings.lightIntensity;
+    this.updateKeyLightPosition();
+  }
+
+  private updateKeyLightPosition(): void {
+    const azimuth = THREE.MathUtils.degToRad(this.environmentSettings.sunAzimuthDeg);
+    const elevation = THREE.MathUtils.degToRad(this.environmentSettings.sunElevationDeg);
+    const distance = Math.hypot(14, 22, 12);
+    const horizontal = Math.cos(elevation) * distance;
+    this.keyLight.target.position.set(
+      this.controls.target.x,
+      this.controls.target.y,
+      this.controls.target.z,
+    );
+    this.keyLight.position.set(
+      this.controls.target.x + Math.cos(azimuth) * horizontal,
+      this.controls.target.y + Math.sin(elevation) * distance,
+      this.controls.target.z + Math.sin(azimuth) * horizontal,
+    );
   }
 
   private computeRenderParamsHash(): string {
