@@ -26,6 +26,7 @@ import {
   type ToolMode,
 } from '../game/types';
 import type { BuildEnvironmentSettings } from '../render/environmentSettings';
+import { getTimeOfDayState } from '../render/environmentSettings';
 
 interface WeatherPreset {
   id: string;
@@ -123,6 +124,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const [environmentPanelOpen, setEnvironmentPanelOpen] = React.useState(false);
   const activePaletteId = normalizePaletteId(palette);
   const activePaletteSpec = PALETTE_CATALOG[activePaletteId];
+  const timeOfDay = getTimeOfDayState(environmentSettings.timeOfDay);
 
   const inkLineBtn = 'silk-btn text-[#241C14]';
   const popoverSurface = 'silk-panel text-[#2A2218]';
@@ -290,13 +292,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {environmentPanelOpen && (
         <section
-          aria-label="光照与天气设置"
+          aria-label="时辰与天气设置"
           className={`pointer-events-auto fixed top-[4.75rem] right-4 z-20 max-h-[calc(100vh-6rem)] w-[min(19.5rem,calc(100vw-2rem))] overflow-y-auto rounded-[4px] p-3 sm:right-6 ${popoverSurface}`}
         >
           <div className="mb-2.5 flex items-center justify-between">
-            <h2 className="text-xs font-semibold tracking-[0.16em]">天气册页</h2>
-            <span className={`text-[10px] tracking-[0.08em] ${mutedText}`}>{weatherLabel}</span>
+            <h2 className="text-xs font-semibold tracking-[0.16em]">时辰与天气册页</h2>
+            <span className={`text-[10px] tracking-[0.08em] ${mutedText}`}>{timeOfDay.label} · {weatherLabel}</span>
           </div>
+
+          <label className="mb-3 block">
+            <span className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5"><Sun className="h-3.5 w-3.5" />时辰</span>
+              <span data-testid="time-of-day-label" className={mutedText}>{timeOfDay.label}</span>
+            </span>
+            <input
+              aria-label="时辰"
+              data-testid="time-of-day"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={environmentSettings.timeOfDay}
+              onChange={(event) => onEnvironmentSettingsChange({ timeOfDay: Number(event.currentTarget.value) })}
+              className="h-4 w-full cursor-pointer accent-[#C2452F]"
+            />
+            <span aria-hidden="true" className={`flex justify-between text-[9px] ${mutedText}`}>
+              <span>晨</span><span>午</span><span>暮</span><span>夜</span>
+            </span>
+          </label>
 
           {/* 四时天气预设 */}
           <div role="group" aria-label="天气预设" className="mb-3 grid grid-cols-4 gap-1.5">

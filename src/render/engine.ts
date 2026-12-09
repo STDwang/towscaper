@@ -89,6 +89,7 @@ import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../ca
 import { getGalleryFixtureById } from '../skeleton/galleryFixtures';
 import {
   DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
+  getTimeOfDayState,
   normalizeBuildEnvironmentSettings,
   type BuildEnvironmentSettings,
 } from './environmentSettings';
@@ -158,15 +159,6 @@ interface SkyLantern {
   driftAmp: number;
 }
 
-interface FloatingRiverLantern {
-  group: THREE.Group;
-  halo: THREE.Sprite;
-  baseX: number;
-  baseZ: number;
-  phase: number;
-  driftRadius: number;
-}
-
 interface Sparrow {
   group: THREE.Group;
   wingL: THREE.Group;
@@ -217,6 +209,46 @@ const _dayHemiSky = new THREE.Color(0xe5f0f4);
 const _dayHemiGnd = new THREE.Color(0x46636d);
 const _nightHemiSky = new THREE.Color(0x284066);
 const _nightHemiGnd = new THREE.Color(0x0f1826);
+const TIME_OF_DAY_PALETTE = [
+  {
+    horizon: new THREE.Color('#C7C7B5'),
+    zenith: new THREE.Color('#A2BFC1'),
+    mist: new THREE.Color('#CCD4CB'),
+    cloudLight: new THREE.Color('#E5E5D8'),
+    cloudShade: new THREE.Color('#9AA7A2'),
+    sea: new THREE.Color('#477476'),
+  },
+  {
+    horizon: new THREE.Color('#E3D8BD'),
+    zenith: new THREE.Color('#9FBFC3'),
+    mist: new THREE.Color('#ECE6D6'),
+    cloudLight: new THREE.Color('#FBF7EC'),
+    cloudShade: new THREE.Color('#A3ABA6'),
+    sea: new THREE.Color('#4F7F7C'),
+  },
+  {
+    horizon: new THREE.Color('#A18F87'),
+    zenith: new THREE.Color('#566574'),
+    mist: new THREE.Color('#7B8186'),
+    cloudLight: new THREE.Color('#B1AAA0'),
+    cloudShade: new THREE.Color('#6A7075'),
+    sea: new THREE.Color('#315661'),
+  },
+  {
+    horizon: new THREE.Color('#394B5A'),
+    zenith: new THREE.Color('#182D42'),
+    mist: new THREE.Color('#435766'),
+    cloudLight: new THREE.Color('#82939B'),
+    cloudShade: new THREE.Color('#354656'),
+    sea: new THREE.Color('#183744'),
+  },
+] as const;
+const _timePaletteHorizon = new THREE.Color();
+const _timePaletteZenith = new THREE.Color();
+const _timePaletteMist = new THREE.Color();
+const _timePaletteCloudLight = new THREE.Color();
+const _timePaletteCloudShade = new THREE.Color();
+const _timePaletteSea = new THREE.Color();
 const _hoverBuildColor = new THREE.Color('#FFFDF6');
 const _hoverDemolishColor = new THREE.Color('#D95B43');
 
@@ -225,7 +257,6 @@ const NIGHT_FOG_DENSITY = 0.0155;
 
 const RIPPLE_POOL_SIZE = 22;
 const SKY_LANTERN_COUNT = 22;
-const RIVER_LANTERN_COUNT = 14;
 const SPARROW_COUNT = 4;
 const NIGHT_LIGHT_COUNT = 6;
 const SMOKE_PUFFS_PER_CHIMNEY = 3;
@@ -300,14 +331,12 @@ export class JiangnanEngine {
   private rainFocus = new THREE.Vector3();
   private islandCenter = new THREE.Vector3();
   private environmentSettings: BuildEnvironmentSettings = { ...DEFAULT_BUILD_ENVIRONMENT_SETTINGS };
+  private activeNightLightCount = 0;
 
   private skyLanternRoot = new THREE.Group();
   private skyLanterns: SkyLantern[] = [];
   private skyLanternMat: THREE.MeshBasicMaterial;
   private skyLanternTrailMat: THREE.MeshBasicMaterial;
-
-  private riverLanternRoot = new THREE.Group();
-  private riverLanterns: FloatingRiverLantern[] = [];
 
   private sparrowRoot = new THREE.Group();
   private sparrows: Sparrow[] = [];
@@ -385,6 +414,8 @@ export class JiangnanEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Keep counters across the composer passes; reset once immediately before each frame render.
+    this.renderer.info.autoReset = false;
 
     const w = Math.max(container.clientWidth, 1);
     const h = Math.max(container.clientHeight, 1);
@@ -564,7 +595,6 @@ export class JiangnanEngine {
     // 11. Floating Night River Lanterns (河灯), sparrows and chimney smoke.
     this.initSparrows();
     this.scene.add(this.sparrowRoot);
-    this.scene.add(this.riverLanternRoot);
     this.scene.add(this.smokeRoot);
 
     // 12. Load the local build or the starter island.
@@ -753,65 +783,18 @@ export class JiangnanEngine {
     }
   }
 
-  /**
-   * Populates gentle golden floating river lanterns (河灯) on unoccupied open-water quads for Night Mode.
-   */
-  private rebuildRiverLanterns(): void {
-    while (this.riverLanternRoot.children.length > 0) {
-      const child = this.riverLanternRoot.children[0];
-      this.riverLanternRoot.remove(child);
-    }
-    for (const rl of this.riverLanterns) {
-      (rl.halo.material as THREE.Material).dispose();
-    }
-    this.riverLanterns = [];
-
-    const openWater = this.quadGrid.quads.filter(
-      (q) => !this.grid.has(coordKey(q.id, 0)) && !this.grid.has(coordKey(q.id, 1)),
-    );
-    if (openWater.length === 0) return;
-
-    const count = Math.min(RIVER_LANTERN_COUNT, openWater.length);
-    const step = Math.max(1, Math.floor(openWater.length / count));
-
-    for (let i = 0; i < count; i++) {
-      const q = openWater[(i * step) % openWater.length];
-      const group = new THREE.Group();
-
-      // Tiny folded golden lotus paper lantern floating on water
-      const base = new THREE.Mesh(this.geos.unitBox, this.materials.riverLantern);
-      base.scale.set(0.095, 0.045, 0.095);
-      base.position.y = 0.032;
-      group.add(base);
-
-      const core = new THREE.Mesh(this.geos.lanternBody, this.materials.riverLantern);
-      core.scale.setScalar(0.55);
-      core.position.y = 0.068;
-      group.add(core);
-
-      const haloMat = new THREE.SpriteMaterial({
-        map: this.textures.glowHalo,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      const halo = new THREE.Sprite(haloMat);
-      halo.scale.set(0.58, 0.58, 1);
-      halo.position.y = 0.07;
-      group.add(halo);
-
-      group.position.set(q.center.x, 0, q.center.z);
-      group.renderOrder = 4;
-      this.riverLanternRoot.add(group);
-      this.riverLanterns.push({
-        group,
-        halo,
-        baseX: q.center.x,
-        baseZ: q.center.z,
-        phase: i * 1.65 + q.id * 0.3,
-        driftRadius: 0.14 + (i % 3) * 0.05,
-      });
+  private updateNightLightPositions(openWater: readonly number[]): void {
+    const activeCount = Math.min(this.nightLights.length, openWater.length);
+    this.activeNightLightCount = 0;
+    for (let i = 0; i < this.nightLights.length; i++) {
+      const waterIndex = activeCount > 0 ? Math.floor(((i + 0.5) * openWater.length) / activeCount) : -1;
+      const quad = waterIndex >= 0 ? this.quadGrid.quads[openWater[waterIndex]] : undefined;
+      if (!quad) {
+        this.nightLights[i].intensity = 0;
+        continue;
+      }
+      this.nightLights[i].position.set(quad.center.x, 0.2, quad.center.z);
+      this.activeNightLightCount++;
     }
   }
 
@@ -1299,6 +1282,7 @@ export class JiangnanEngine {
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
     this.rebuildSparrowPerches(skeleton);
     this.pruneCellAnims();
+    this.updateNightLightPositions(skeleton.openWater);
     this.miniatureLook = buildMiniatureLook(skeleton, this.quadGrid, this.cellAnims, this.islandSeed);
     this.worldGroup.add(this.miniatureLook.group);
 
@@ -1873,8 +1857,9 @@ export class JiangnanEngine {
   }
 
   private updateAtmosphereBlend(dt: number): void {
-    this.nightFactor = 0;
     const env = this.environmentSettings;
+    const timeOfDay = getTimeOfDayState(env.timeOfDay);
+    this.nightFactor = timeOfDay.nightFactor;
     const azimuth = THREE.MathUtils.degToRad(env.sunAzimuthDeg);
     const elevation = THREE.MathUtils.degToRad(env.sunElevationDeg);
     this.sunDir.set(
@@ -1886,6 +1871,22 @@ export class JiangnanEngine {
     this.atmosphere.update(dt, env, this.sunDir, this.islandCenter);
     const atmo = this.atmosphere;
     const au = atmo.uniforms;
+    const paletteFrom = TIME_OF_DAY_PALETTE[timeOfDay.paletteFrom];
+    const paletteTo = TIME_OF_DAY_PALETTE[timeOfDay.paletteTo];
+    _timePaletteHorizon.copy(paletteFrom.horizon).lerp(paletteTo.horizon, timeOfDay.paletteBlend);
+    _timePaletteZenith.copy(paletteFrom.zenith).lerp(paletteTo.zenith, timeOfDay.paletteBlend);
+    _timePaletteMist.copy(paletteFrom.mist).lerp(paletteTo.mist, timeOfDay.paletteBlend);
+    _timePaletteCloudLight.copy(paletteFrom.cloudLight).lerp(paletteTo.cloudLight, timeOfDay.paletteBlend);
+    _timePaletteCloudShade.copy(paletteFrom.cloudShade).lerp(paletteTo.cloudShade, timeOfDay.paletteBlend);
+    _timePaletteSea.copy(paletteFrom.sea).lerp(paletteTo.sea, timeOfDay.paletteBlend);
+    const paletteMix = 0.32 + this.nightFactor * 0.5;
+    au.uHorizonColor.value.lerp(_timePaletteHorizon, paletteMix);
+    au.uZenithColor.value.lerp(_timePaletteZenith, paletteMix);
+    au.uMistColor.value.lerp(_timePaletteMist, paletteMix);
+    au.uCloudLight.value.lerp(_timePaletteCloudLight, paletteMix * 0.72);
+    au.uCloudShade.value.lerp(_timePaletteCloudShade, paletteMix * 0.72);
+    au.uSeaDeep.value.lerp(_timePaletteSea, paletteMix);
+    miniatureDetailUniforms.uNightFactor.value = this.nightFactor;
 
     // 天穹与雾色：雾融入地平雾带，背景色作为无天穹时的兜底
     _tmpColor.copy(au.uMistColor.value);
@@ -1907,19 +1908,23 @@ export class JiangnanEngine {
     const cover = atmo.cloudCover;
     const occl = atmo.sunOcclusion;
     const sunDim = (1 - 0.5 * occl) * (1 - 0.22 * cover) * (1 - 0.18 * au.uRain.value);
+    const daylight = 1 - this.nightFactor;
     this.keyLight.color.copy(_daySun).lerp(_warmSun, warmth * 0.75).lerp(_overcastSun, cover * 0.4);
-    this.keyLight.intensity = 2.05 * env.lightIntensity * sunDim;
+    this.keyLight.intensity = 2.05 * env.lightIntensity * sunDim * (0.08 + daylight * 0.92);
     this.keyLight.shadow.radius = 2.4 + cover * 3.2 + occl * 2;
     this.keyLight.shadow.intensity = THREE.MathUtils.clamp(1 - 0.4 * occl - 0.2 * cover, 0.35, 1);
-    this.hemiLight.color.copy(_dayHemiSky).lerp(au.uZenithColor.value, 0.35);
-    this.hemiLight.groundColor.copy(_dayHemiGnd).lerp(au.uSeaDeep.value, 0.4);
-    this.hemiLight.intensity = 0.72 * (0.2 + 0.8 * env.lightIntensity) * (1 + 0.2 * cover + 0.15 * occl);
-    this.rimLight.intensity = 0.36 * env.lightIntensity * (1 - 0.3 * cover);
+    this.hemiLight.color.copy(_dayHemiSky).lerp(au.uZenithColor.value, 0.35).lerp(_nightHemiSky, this.nightFactor);
+    this.hemiLight.groundColor.copy(_dayHemiGnd).lerp(au.uSeaDeep.value, 0.4).lerp(_nightHemiGnd, this.nightFactor);
+    this.hemiLight.intensity = 0.72 * (0.2 + 0.8 * env.lightIntensity) *
+      (1 + 0.2 * cover + 0.15 * occl) * (1 - this.nightFactor * 0.72);
+    this.rimLight.intensity = 0.36 * env.lightIntensity * (1 - 0.3 * cover) * (1 - this.nightFactor * 0.78);
+    for (let i = 0; i < this.nightLights.length; i++) {
+      this.nightLights[i].intensity = i < this.activeNightLightCount ? this.nightFactor * 0.34 : 0;
+    }
 
     this.skyLanternRoot.visible = false;
-    this.riverLanternRoot.visible = false;
     this.smokeRoot.visible = this.imageryFlags.smoke;
-    this.materials.updateAtmosphere(0, this.elapsedTime);
+    this.materials.updateAtmosphere(this.nightFactor, this.elapsedTime);
     this.materials.setWetness(au.uRain.value);
     if (this.bloomPass) this.bloomPass.strength = 0;
     if (this.tiltShiftPass) {
@@ -2065,19 +2070,6 @@ export class JiangnanEngine {
       }
     }
 
-    if (this.riverLanternRoot.visible) {
-      for (let i = 0; i < this.riverLanterns.length; i++) {
-        const rl = this.riverLanterns[i];
-        const a = this.elapsedTime * 0.35 + rl.phase;
-        rl.group.position.set(
-          rl.baseX + Math.cos(a) * rl.driftRadius,
-          Math.sin(this.elapsedTime * 1.6 + rl.phase) * 0.01,
-          rl.baseZ + Math.sin(a) * rl.driftRadius,
-        );
-        rl.group.rotation.y = a * 0.4;
-      }
-    }
-
     // 11. Animate Expanding & Fading Water Ripples
     for (let i = 0; i < this.ripples.length; i++) {
       const r = this.ripples[i];
@@ -2107,6 +2099,7 @@ export class JiangnanEngine {
     this.silkWater.update(this.elapsedTime, this.camera);
 
     const t0 = performance.now();
+    this.renderer.info.reset();
     if (this.composer) {
       const camDist = this.camera.position.distanceTo(this.controls.target);
       miniatureDetailUniforms.uCameraDist.value = camDist;
@@ -2403,7 +2396,6 @@ export class JiangnanEngine {
     }
     this.smokeSphereGeo.dispose();
     for (const p of this.smokePuffs) p.mat.dispose();
-    for (const rl of this.riverLanterns) (rl.halo.material as THREE.Material).dispose();
     if (this.waterGridOverlay) {
       this.waterGridOverlay.dispose();
       this.waterGridOverlay = null;

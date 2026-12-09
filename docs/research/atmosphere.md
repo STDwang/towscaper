@@ -33,16 +33,11 @@
 
 上述骨架条件来自当前 [`skeleton/types.ts`](../../src/skeleton/types.ts)、[`skeleton/rules/anchors.ts`](../../src/skeleton/rules/anchors.ts) 和 [`skeleton/props.ts`](../../src/skeleton/props.ts)。题材参考线索包括《清明上河图》、吴冠中江南水乡作品、西塘/乌镇实景；不复制作品构图。用户已改选 B2，参考图将只用于设计研究，不进运行时资源。
 
-### 已核验授权的摄影候选（未锁定）
+### 摄影参考图
 
-| 候选 | 可支持的观察 | 作者/授权 | 来源 |
-|---|---|---|---|
-| 南浔古镇清晨照片（2016-09-25） | 晨间河道、沿河宅屋与水面层次 | Stefan Fussan；CC BY-SA 3.0，需署名并遵守相同方式共享 | [Wikimedia Commons 文件页](https://commons.wikimedia.org/wiki/File:Nanxun_-_Ancient_water_town_-_0153.jpg) |
-| 南浔古镇日出全景（2016-09-25） | 晨光、远近屋顶和河道构图 | Stefan Fussan；CC BY-SA 3.0 | [Wikimedia Commons 文件页](https://commons.wikimedia.org/wiki/File:Nanxun_-_Ancient_water_town_-_0256-Pano.jpg) |
-| 乌镇运河照片（2009-09-13 13:43） | 日间河埠、船体与临水木构 | Jakub Hałun；CC BY-SA 3.0 | [Wikimedia Commons 文件页](https://commons.wikimedia.org/wiki/File:20090913_Wuzhen_Town_canal_5133.jpg) |
-| 西塘水台附近夜景（2018-09-27 18:10） | 傍晚/夜色的水巷反射与灯火 | Soramimi；CC BY-SA 4.0 | [Wikimedia Commons 文件页](https://commons.wikimedia.org/wiki/File:View_near_water_stage_of_Xitang_Town_at_dusk_6.jpg) |
+用户已允许直接使用网上合适的参考图。首轮完成 24 个候选位的对照，并锁定晨/午/暮/夜及河埠头/屋顶/小巷/桥各 1 项；图片实际检查、取舍理由、候选及授权索引见 [`docs/refs/locked/index.md`](../refs/locked/index.md)。这些照片只作为外链设计参考，不进入游戏或 `assets/`；复制、改图或对外发布前仍须按各自 Commons 文件页核对署名和许可。
 
-摄影候选的 Commons 页面将照片标为 CC BY-SA；它们只作为被链接/标注来源的研究参考，不打包进游戏。古画原作与数字化呈现分开判断：即便画作属公有领域，也不推定馆方数字图可以无限制再发布。吴冠中作品不纳入图像候选，除非找到明确授权；只保留为文字研究线索。
+古画原作与数字化呈现分开判断：即便画作属公有领域，也不推定馆方数字图可以无限制再发布。吴冠中作品不纳入图像候选，除非找到明确授权；只保留为文字研究线索。
 
 ### 古画候选（作品公有领域，数字图再利用待核实）
 
@@ -74,6 +69,6 @@
 
 ## 5. 参考链、缺口与下一步
 
-用户已确认：晨时默认、B2（真实照片与古画作参考）、C1（墨线 + 暖金晕染）。接下来需对晨/午/暮/夜及河埠头/屋顶/小巷/桥分别准备 3 版对照，再选版锁定并记录理由。当前摄影表仅为已核验的初始候选，不是完整 24 项对照；古画候选数字图条款仍待确认，未锁定任何视觉方案。最终参考索引放进 `docs/refs/locked/`，需标明原始作品、作者、许可证/权利范围和取用日期；不进入游戏或 `assets/`。
+用户已确认：晨时默认、B2（真实照片与古画作参考）、C1（墨线 + 暖金晕染），并允许直接使用网上合适的参考图。已完成 24 个候选位（4 个时辰和 4 类场景各 3 版）及 8 项首轮锁定。锁定参考是设计对照，不是对真实照片的临摹；文件页、作者、许可、理由见 [`docs/refs/locked/index.md`](../refs/locked/index.md)。照片不进入游戏或 `assets/`。清院本数字图复用条款仍未核实，故不纳入锁定集。
 
 完成视觉参考并审定后，按 S1 → S6 一次只实现一项；每卡包含实现、门禁报告和截图/录屏复核。阶段进度见 [`docs/STATE.md`](../STATE.md)。

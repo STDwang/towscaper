@@ -3,6 +3,7 @@ import { HudOverlay } from './components/HudOverlay';
 import { DEFAULT_PALETTE_ID, type PaletteId, type ToolMode } from './game/types';
 import {
   DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
+  getTimeOfDayState,
   normalizeBuildEnvironmentSettings,
   type BuildEnvironmentSettings,
 } from './render/environmentSettings';
@@ -124,7 +125,14 @@ export default function App() {
 
   const handleEnvironmentSettingsChange = useCallback((update: Partial<BuildEnvironmentSettings>) => {
     setEnvironmentSettings((current) => {
-      const next = normalizeBuildEnvironmentSettings({ ...current, ...update });
+      const merged = { ...current, ...update };
+      if (update.timeOfDay !== undefined) {
+        const time = getTimeOfDayState(update.timeOfDay);
+        merged.sunAzimuthDeg = time.sunAzimuthDeg;
+        merged.sunElevationDeg = time.sunElevationDeg;
+        merged.lightIntensity = time.lightIntensity;
+      }
+      const next = normalizeBuildEnvironmentSettings(merged);
       engineRef.current?.setEnvironmentSettings(next);
       return next;
     });

@@ -48,6 +48,7 @@ export const miniatureDetailUniforms = {
   uCameraDist: { value: 18.0 },
   uInkColor: { value: new THREE.Color('#23282B') },
   uTime: { value: 0.0 },
+  uNightFactor: { value: 0.0 },
 };
 
 type MineralKind =
@@ -92,20 +93,27 @@ function createMineralPigmentMaterial(
                   ? 7
                   : 0;
 
+  const uniforms = THREE.UniformsUtils.merge([
+    THREE.UniformsLib.lights,
+    {
+      uBaseColor: { value: new THREE.Color(hexColor) },
+      uIndigoColor: { value: new THREE.Color('#2F4A62') },
+      uInkColor: { value: miniatureDetailUniforms.uInkColor.value },
+      uCameraDist: { value: miniatureDetailUniforms.uCameraDist.value },
+      uTime: { value: miniatureDetailUniforms.uTime.value },
+      uNightFactor: { value: miniatureDetailUniforms.uNightFactor.value },
+      uMode: { value: modeCode },
+      uPlinthHeight: { value: PLINTH_HEIGHT },
+      uLayerHeight: { value: LAYER_HEIGHT },
+    },
+  ]);
+  uniforms.uInkColor = miniatureDetailUniforms.uInkColor;
+  uniforms.uCameraDist = miniatureDetailUniforms.uCameraDist;
+  uniforms.uTime = miniatureDetailUniforms.uTime;
+  uniforms.uNightFactor = miniatureDetailUniforms.uNightFactor;
+
   return new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([
-      THREE.UniformsLib.lights,
-      {
-        uBaseColor: { value: new THREE.Color(hexColor) },
-        uIndigoColor: { value: new THREE.Color('#2F4A62') },
-        uInkColor: miniatureDetailUniforms.uInkColor,
-        uCameraDist: miniatureDetailUniforms.uCameraDist,
-        uTime: miniatureDetailUniforms.uTime,
-        uMode: { value: modeCode },
-        uPlinthHeight: { value: PLINTH_HEIGHT },
-        uLayerHeight: { value: LAYER_HEIGHT },
-      },
-    ]),
+    uniforms,
     side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
     lights: true,
     transparent: kind === 'shore_deep',
@@ -114,10 +122,12 @@ function createMineralPigmentMaterial(
       attribute vec3 aColor;
       attribute vec3 aAnchor;
       attribute vec2 aBirth;
+      attribute float aEmission;
       uniform float uTime;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vVertColor;
+      varying float vEmission;
       varying float vInkProgress;
       varying float vAnimMode;
       varying vec3 vLocalOffset;
@@ -167,6 +177,7 @@ function createMineralPigmentMaterial(
         vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * shadowWorldPos;
 #endif
         vVertColor = aColor;
+        vEmission = aEmission;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -175,12 +186,14 @@ function createMineralPigmentMaterial(
       uniform vec3 uIndigoColor;
       uniform vec3 uInkColor;
       uniform float uCameraDist;
+      uniform float uNightFactor;
       uniform float uMode;
       uniform float uPlinthHeight;
       uniform float uLayerHeight;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vVertColor;
+      varying float vEmission;
       varying float vInkProgress;
       varying float vAnimMode;
       varying vec3 vLocalOffset;
@@ -194,6 +207,7 @@ function createMineralPigmentMaterial(
       }
 
       void main() {
+        if (vEmission > 0.5 && uNightFactor < 0.02) discard;
         vec3 baseCol = uBaseColor * vVertColor;
         // 岸线留白与深水岸带：直接平涂不吃光照，不破坏国画留白
         if (uMode > 6.5) {
@@ -344,6 +358,7 @@ function createMineralPigmentMaterial(
           col = mix(washTint, col, washMask);
         }
 
+        col += vec3(1.0, 0.42, 0.16) * vEmission * uNightFactor * 1.35;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -361,6 +376,7 @@ class GeometryBucket {
   private posBuf: Float32Array;
   private normBuf: Float32Array;
   private colorBuf: Float32Array;
+  private emissionBuf: Float32Array;
   private anchorBuf: Float32Array;
   private birthBuf: Float32Array;
   private idxBuf: Uint32Array;
@@ -369,6 +385,7 @@ class GeometryBucket {
   private curR = 1;
   private curG = 1;
   private curB = 1;
+  private curEmission = 0;
   private curAx = 0;
   private curAy = 0;
   private curAz = 0;
@@ -379,6 +396,7 @@ class GeometryBucket {
     this.posBuf = new Float32Array(initialVerts * 3);
     this.normBuf = new Float32Array(initialVerts * 3);
     this.colorBuf = new Float32Array(initialVerts * 3);
+    this.emissionBuf = new Float32Array(initialVerts);
     this.anchorBuf = new Float32Array(initialVerts * 3);
     this.birthBuf = new Float32Array(initialVerts * 2);
     this.idxBuf = new Uint32Array(initialIndices);
@@ -390,6 +408,44 @@ class GeometryBucket {
     this.curR = _scratchColor.r;
     this.curG = _scratchColor.g;
     this.curB = _scratchColor.b;
+  }
+
+  addEmissiveQuad(
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    d: Vec3,
+    normal: Vec3,
+    baseColor: string,
+  ): void {
+    const r = this.curR, g = this.curG, blue = this.curB, emission = this.curEmission;
+    this.setHexColor(baseColor);
+    this.curEmission = 1;
+    this.addQuad(a, b, c, d, normal);
+    this.curR = r;
+    this.curG = g;
+    this.curB = blue;
+    this.curEmission = emission;
+  }
+
+  addEmissiveBox(
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    halfW: number,
+    halfH: number,
+    halfD: number,
+    baseColor: string,
+  ): void {
+    const r = this.curR, g = this.curG, blue = this.curB, emission = this.curEmission;
+    this.setHexColor(baseColor);
+    this.curEmission = 1;
+    this.addOrientedBox(center, right, up, forward, halfW, halfH, halfD);
+    this.curR = r;
+    this.curG = g;
+    this.curB = blue;
+    this.curEmission = emission;
   }
 
   /** B6：设置当前写入顶点的逐块动画锚点与出生时间（0 = 无动画，1 = 新块落墨，2 = 邻居微弹） */
@@ -424,6 +480,10 @@ class GeometryBucket {
     }
   }
 
+  private writeEmissionForRange(startVert: number, count: number): void {
+    this.emissionBuf.fill(this.curEmission, startVert, startVert + count);
+  }
+
   private ensureVerts(extra: number): void {
     const needed = this.vertexCount + extra;
     const cap = this.posBuf.length / 3;
@@ -439,6 +499,9 @@ class GeometryBucket {
     const nextCol = new Float32Array(nextCap * 3);
     nextCol.set(this.colorBuf);
     this.colorBuf = nextCol;
+    const nextEmission = new Float32Array(nextCap);
+    nextEmission.set(this.emissionBuf);
+    this.emissionBuf = nextEmission;
     const nextAnc = new Float32Array(nextCap * 3);
     nextAnc.set(this.anchorBuf);
     this.anchorBuf = nextAnc;
@@ -498,6 +561,7 @@ class GeometryBucket {
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
     col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     this.writeAnimForRange(base, 4);
+    this.writeEmissionForRange(base, 4);
     this.vertexCount += 4;
 
     const idx = this.idxBuf;
@@ -557,6 +621,7 @@ class GeometryBucket {
     n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
     col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     this.writeAnimForRange(base, 3);
+    this.writeEmissionForRange(base, 3);
     this.vertexCount += 3;
 
     const idx = this.idxBuf;
@@ -624,6 +689,7 @@ class GeometryBucket {
       col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
     }
     this.writeAnimForRange(base, 3);
+    this.writeEmissionForRange(base, 3);
     this.vertexCount += 3;
     const idx = this.idxBuf;
     const io = this.indexCount;
@@ -753,6 +819,10 @@ class GeometryBucket {
       new THREE.BufferAttribute(this.colorBuf.subarray(0, this.vertexCount * 3), 3),
     );
     geom.setAttribute(
+      'aEmission',
+      new THREE.BufferAttribute(this.emissionBuf.subarray(0, this.vertexCount), 1),
+    );
+    geom.setAttribute(
       'aAnchor',
       new THREE.BufferAttribute(this.anchorBuf.subarray(0, this.vertexCount * 3), 3),
     );
@@ -767,6 +837,15 @@ class GeometryBucket {
 }
 
 const UP: Vec3 = { x: 0, y: 1, z: 0 };
+
+function shouldLightWindow(wall: WallSegment, offset: number): boolean {
+  let hash = Math.imul(wall.id + 1, 0x45d9f3b);
+  hash ^= Math.round(offset * 1000);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  hash ^= hash >>> 16;
+  return (hash >>> 0) / 0x100000000 < 0.42;
+}
 
 function projectPointToSegmentXZ(p: Vec3, a: Vec3, b: Vec3): Vec3 {
   const vx = b.x - a.x;
@@ -1340,6 +1419,43 @@ function buildWallGeometry(
         winH * 0.5,
         0.014,
       );
+      if (shouldLightWindow(wall, off)) {
+        const paneCenter: Vec3 = {
+          x: cx + outward.x * 0.015,
+          y: winY,
+          z: cz + outward.z * 0.015,
+        };
+        const paneHalfW = winW * 0.5 - frameT * 0.8;
+        const paneHalfH = winH * 0.5 - frameT * 0.8;
+        const leftBottom: Vec3 = {
+          x: paneCenter.x - right.x * paneHalfW,
+          y: paneCenter.y - paneHalfH,
+          z: paneCenter.z - right.z * paneHalfW,
+        };
+        const leftTop: Vec3 = {
+          x: paneCenter.x - right.x * paneHalfW,
+          y: paneCenter.y + paneHalfH,
+          z: paneCenter.z - right.z * paneHalfW,
+        };
+        const rightTop: Vec3 = {
+          x: paneCenter.x + right.x * paneHalfW,
+          y: paneCenter.y + paneHalfH,
+          z: paneCenter.z + right.z * paneHalfW,
+        };
+        const rightBottom: Vec3 = {
+          x: paneCenter.x + right.x * paneHalfW,
+          y: paneCenter.y - paneHalfH,
+          z: paneCenter.z + right.z * paneHalfW,
+        };
+        openingBucket.addEmissiveQuad(
+          leftBottom,
+          leftTop,
+          rightTop,
+          rightBottom,
+          outward,
+          '#6B4A35',
+        );
+      }
       // 四周窗框 + 十字窗棂（竖中棂 + 横中棂）
       const fx = cx + outward.x * 0.012;
       const fz = cz + outward.z * 0.012;
@@ -2417,6 +2533,46 @@ function buildFeatureGeometry(
   }
 }
 
+function buildRiverLanternGeometry(
+  skeleton: Skeleton,
+  grid: IrregularQuadGrid,
+  openingBucket: GeometryBucket,
+): void {
+  if (!skeleton.walls.some((wall) => wall.opening === 'window') || skeleton.openWater.length === 0) {
+    return;
+  }
+
+  const count = Math.min(4, skeleton.openWater.length);
+  const right: Vec3 = { x: 1, y: 0, z: 0 };
+  const forward: Vec3 = { x: 0, y: 0, z: 1 };
+  for (let i = 0; i < count; i++) {
+    const waterIndex = Math.floor(((i + 0.5) * skeleton.openWater.length) / count);
+    const quad = grid.quads[skeleton.openWater[waterIndex]];
+    if (!quad) continue;
+
+    openingBucket.addEmissiveBox(
+      { x: quad.center.x, y: 0.075, z: quad.center.z },
+      right,
+      UP,
+      forward,
+      0.055,
+      0.038,
+      0.055,
+      '#6B4A35',
+    );
+    openingBucket.addEmissiveBox(
+      { x: quad.center.x, y: 0.12, z: quad.center.z },
+      right,
+      UP,
+      forward,
+      0.07,
+      0.012,
+      0.07,
+      '#6B4A35',
+    );
+  }
+}
+
 /**
  * 由骨架数据生成搭建模式的「素模外观」（docs/02 第 8 节）：
  * 浅灰白哑光墙体（按色板做低饱和微色偏）、深青灰哑光屋面、浅石灰台基与简洁旧木构件。
@@ -2659,6 +2815,7 @@ export function buildMiniatureLook(
     buckets.opening,
     buckets.water_accent,
   );
+  buildRiverLanternGeometry(skeleton, grid, buckets.opening);
 
   // F2/F3 宋代工笔界画矿物颜料色板（wall/roof/wood 由逐顶点 aColor 驱动 12 套三色联动，其余为固定颜料色）
   const materialSpecs: Array<{
