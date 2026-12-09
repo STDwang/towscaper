@@ -11,9 +11,9 @@
 ## 已确认决策
 
 - 时辰系统默认：晨。
-- 参考策略：B2，采用来源与授权可核验的真实照片/古画作参考；不进游戏和 `assets/`。
+- 参考策略：**B1（2026-12-09 用户改定）**，AI 生成概念图作主参考，仅存 `docs/refs/concept/`（`AI_` 前缀），不进游戏和 `assets/`；生成流程与提示词见 [`docs/prompts/AI-Studio-概念图提示词.md`](prompts/AI-Studio-概念图提示词.md)。原 B2 真实照片锁定集降为辅助对照。
 - 灯火表现：C1，界画青绿中的墨线 + 暖金晕染。
-- 参考集：B2 在线摄影参考；8 个锁定项与 24 个候选位见 [`docs/refs/locked/index.md`](refs/locked/index.md)。照片不进入游戏或 `assets/`。
+- 参考集：AI 概念图锁定集待生成（`docs/refs/concept/`，C00 风格锚点 → C01–C04 时辰 → C11–C14 场景 → C20 小物设定表）；原 B2 摄影参考 8 个锁定项与 24 个候选位见 [`docs/refs/locked/index.md`](refs/locked/index.md)，作辅助对照。所有参考图不进入游戏或 `assets/`。
 - 性能硬门禁：搭建模式 Draw Calls ≤12；桌面 1080p 稳定 60fps；本轮未调整阈值。
 
 ## 本轮完成
