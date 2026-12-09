@@ -1,0 +1,546 @@
+{
+  "gate": "S5",
+  "viewport": "1920x1080",
+  "uiAudit": {
+    "beforeTap": 0,
+    "hasSoundscapeLabel": true,
+    "uiChecks": [
+      {
+        "action": "open_panel",
+        "uiTapCount": 1
+      },
+      {
+        "action": "晨",
+        "clicked": true,
+        "uiTapCount": 2
+      },
+      {
+        "action": "午",
+        "clicked": true,
+        "uiTapCount": 3
+      },
+      {
+        "action": "暮",
+        "clicked": true,
+        "uiTapCount": 4
+      },
+      {
+        "action": "夜",
+        "clicked": true,
+        "uiTapCount": 5
+      },
+      {
+        "action": "晴岚",
+        "clicked": true,
+        "uiTapCount": 6
+      },
+      {
+        "action": "烟雨",
+        "clicked": true,
+        "uiTapCount": 7
+      }
+    ],
+    "afterPhotoOn": 8,
+    "afterPhotoOff": 8,
+    "finalUiTapCount": 8
+  },
+  "scaleSteps": [
+    {
+      "op": "add",
+      "y": 0,
+      "noteIdx": 0,
+      "pan": 0.075,
+      "gain": 0.504
+    },
+    {
+      "op": "add",
+      "y": 1,
+      "noteIdx": 1,
+      "pan": 0.076,
+      "gain": 0.512
+    },
+    {
+      "op": "add",
+      "y": 2,
+      "noteIdx": 2,
+      "pan": 0.077,
+      "gain": 0.519
+    },
+    {
+      "op": "add",
+      "y": 3,
+      "noteIdx": 3,
+      "pan": 0.078,
+      "gain": 0.526
+    },
+    {
+      "op": "add",
+      "y": 4,
+      "noteIdx": 4,
+      "pan": 0.078,
+      "gain": 0.532
+    },
+    {
+      "op": "add",
+      "y": 5,
+      "noteIdx": 5,
+      "pan": 0.079,
+      "gain": 0.537
+    },
+    {
+      "op": "add",
+      "y": 6,
+      "noteIdx": 6,
+      "pan": 0.08,
+      "gain": 0.541
+    },
+    {
+      "op": "remove",
+      "y": 6,
+      "noteIdx": 6,
+      "pan": 0.08,
+      "gain": 0.541
+    },
+    {
+      "op": "remove",
+      "y": 5,
+      "noteIdx": 5,
+      "pan": 0.079,
+      "gain": 0.537
+    },
+    {
+      "op": "remove",
+      "y": 4,
+      "noteIdx": 4,
+      "pan": 0.078,
+      "gain": 0.532
+    },
+    {
+      "op": "remove",
+      "y": 3,
+      "noteIdx": 3,
+      "pan": 0.078,
+      "gain": 0.526
+    },
+    {
+      "op": "remove",
+      "y": 2,
+      "noteIdx": 2,
+      "pan": 0.077,
+      "gain": 0.519
+    },
+    {
+      "op": "remove",
+      "y": 1,
+      "noteIdx": 1,
+      "pan": 0.076,
+      "gain": 0.512
+    },
+    {
+      "op": "remove",
+      "y": 0,
+      "noteIdx": 0,
+      "pan": 0.075,
+      "gain": 0.504
+    }
+  ],
+  "flutterCountAfterDemoEdits": 1,
+  "soundscapePeriods": [
+    {
+      "id": "dawn_clear",
+      "simSec": 60,
+      "totalEvents": 7,
+      "counts": {
+        "oar_splash": 4,
+        "morning_bird": 2,
+        "rooster": 1
+      },
+      "minIntervalSec": 6.25,
+      "maxIntervalSec": 9.75,
+      "panRange": [
+        -0.319,
+        0.286
+      ],
+      "gainRange": [
+        0.548,
+        0.866
+      ]
+    },
+    {
+      "id": "noon_clear",
+      "simSec": 60,
+      "totalEvents": 7,
+      "counts": {
+        "street_vendor": 2,
+        "oar_splash": 4,
+        "morning_bird": 1
+      },
+      "minIntervalSec": 7.75,
+      "maxIntervalSec": 10.5,
+      "panRange": [
+        -0.137,
+        0.295
+      ],
+      "gainRange": [
+        0.566,
+        0.872
+      ]
+    },
+    {
+      "id": "dusk_clear",
+      "simSec": 60,
+      "totalEvents": 7,
+      "counts": {
+        "oar_splash": 5,
+        "street_vendor": 1,
+        "returning_bird": 1
+      },
+      "minIntervalSec": 7,
+      "maxIntervalSec": 10.5,
+      "panRange": [
+        -0.214,
+        0.159
+      ],
+      "gainRange": [
+        0.583,
+        0.885
+      ]
+    },
+    {
+      "id": "night_clear",
+      "simSec": 60,
+      "totalEvents": 5,
+      "counts": {
+        "oar_splash": 2,
+        "night_cricket": 3
+      },
+      "minIntervalSec": 9.5,
+      "maxIntervalSec": 13.5,
+      "panRange": [
+        -0.154,
+        0.09
+      ],
+      "gainRange": [
+        0.602,
+        0.829
+      ]
+    },
+    {
+      "id": "night_rain",
+      "simSec": 60,
+      "totalEvents": 7,
+      "counts": {
+        "eave_drip": 6,
+        "oar_splash": 1
+      },
+      "minIntervalSec": 6.25,
+      "maxIntervalSec": 11.75,
+      "panRange": [
+        -0.331,
+        0.398
+      ],
+      "gainRange": [
+        0.75,
+        0.949
+      ]
+    }
+  ],
+  "matrixSummary": {
+    "totalViews": 36,
+    "minDrawCalls": 10,
+    "maxDrawCalls": 12,
+    "overBudgetViews": 0,
+    "maxTriangles": 73764
+  },
+  "matrix": [
+    {
+      "island": "demo",
+      "time": "dawn",
+      "view": "default",
+      "drawCalls": 12,
+      "triangles": 43292,
+      "frameMs": 591.1
+    },
+    {
+      "island": "demo",
+      "time": "dawn",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.4
+    },
+    {
+      "island": "demo",
+      "time": "dawn",
+      "view": "far",
+      "drawCalls": 12,
+      "triangles": 43292,
+      "frameMs": 510.3
+    },
+    {
+      "island": "demo",
+      "time": "noon",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.5
+    },
+    {
+      "island": "demo",
+      "time": "noon",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.2
+    },
+    {
+      "island": "demo",
+      "time": "noon",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.7
+    },
+    {
+      "island": "demo",
+      "time": "dusk",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.3
+    },
+    {
+      "island": "demo",
+      "time": "dusk",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.2
+    },
+    {
+      "island": "demo",
+      "time": "dusk",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.2
+    },
+    {
+      "island": "demo",
+      "time": "night",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.2
+    },
+    {
+      "island": "demo",
+      "time": "night",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.2
+    },
+    {
+      "island": "demo",
+      "time": "night",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.2
+    },
+    {
+      "island": "random_20261206",
+      "time": "dawn",
+      "view": "default",
+      "drawCalls": 12,
+      "triangles": 73764,
+      "frameMs": 245.6
+    },
+    {
+      "island": "random_20261206",
+      "time": "dawn",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.5
+    },
+    {
+      "island": "random_20261206",
+      "time": "dawn",
+      "view": "far",
+      "drawCalls": 12,
+      "triangles": 73764,
+      "frameMs": 316.6
+    },
+    {
+      "island": "random_20261206",
+      "time": "noon",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.6
+    },
+    {
+      "island": "random_20261206",
+      "time": "noon",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261206",
+      "time": "noon",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.2
+    },
+    {
+      "island": "random_20261206",
+      "time": "dusk",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261206",
+      "time": "dusk",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.6
+    },
+    {
+      "island": "random_20261206",
+      "time": "dusk",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261206",
+      "time": "night",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261206",
+      "time": "night",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.2
+    },
+    {
+      "island": "random_20261206",
+      "time": "night",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261209",
+      "time": "dawn",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 48722,
+      "frameMs": 320.7
+    },
+    {
+      "island": "random_20261209",
+      "time": "dawn",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.7
+    },
+    {
+      "island": "random_20261209",
+      "time": "dawn",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 48722,
+      "frameMs": 410.3
+    },
+    {
+      "island": "random_20261209",
+      "time": "noon",
+      "view": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.5
+    },
+    {
+      "island": "random_20261209",
+      "time": "noon",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261209",
+      "time": "noon",
+      "view": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261209",
+      "time": "dusk",
+      "view": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261209",
+      "time": "dusk",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.2
+    },
+    {
+      "island": "random_20261209",
+      "time": "dusk",
+      "view": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.1
+    },
+    {
+      "island": "random_20261209",
+      "time": "night",
+      "view": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261209",
+      "time": "night",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.1
+    },
+    {
+      "island": "random_20261209",
+      "time": "night",
+      "view": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    }
+  ],
+  "consoleErrors": []
+}

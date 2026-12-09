@@ -3,8 +3,7 @@ import { HudOverlay } from './components/HudOverlay';
 import { DEFAULT_PALETTE_ID, type PaletteId, type ToolMode } from './game/types';
 import {
   DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
-  getTimeOfDayState,
-  normalizeBuildEnvironmentSettings,
+  applyEnvironmentUpdate,
   type BuildEnvironmentSettings,
 } from './render/environmentSettings';
 import { JiangnanEngine } from './scene/JiangnanEngine';
@@ -58,6 +57,9 @@ export default function App() {
         document.body.dataset.canUndo = String(nextCanUndo);
         document.body.dataset.canRedo = String(nextCanRedo);
         document.body.dataset.undoCount = String(nextUndoCount);
+      },
+      onEnvironmentSync: (synced) => {
+        setEnvironmentSettings(synced);
       },
     });
     engineRef.current = engine;
@@ -125,14 +127,7 @@ export default function App() {
 
   const handleEnvironmentSettingsChange = useCallback((update: Partial<BuildEnvironmentSettings>) => {
     setEnvironmentSettings((current) => {
-      const merged = { ...current, ...update };
-      if (update.timeOfDay !== undefined) {
-        const time = getTimeOfDayState(update.timeOfDay);
-        merged.sunAzimuthDeg = time.sunAzimuthDeg;
-        merged.sunElevationDeg = time.sunElevationDeg;
-        merged.lightIntensity = time.lightIntensity;
-      }
-      const next = normalizeBuildEnvironmentSettings(merged);
+      const next = applyEnvironmentUpdate(current, update);
       engineRef.current?.setEnvironmentSettings(next);
       return next;
     });
@@ -214,12 +209,17 @@ export default function App() {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      engine.playUiTap('save');
       showFileNotice('建模数据已下载为 TXT。');
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       showFileNotice(`保存失败：${detail}`, true);
     }
   }, [showFileNotice]);
+
+  const handleUiTap = useCallback((variant: 'default' | 'preset' = 'default') => {
+    engineRef.current?.playUiTap(variant);
+  }, []);
 
   const handleLoadIslandFile = useCallback(async (file: File) => {
     const engine = engineRef.current;
@@ -277,6 +277,7 @@ export default function App() {
         onClearIsland={handleClearIsland}
         onSaveIsland={handleSaveIsland}
         onLoadIslandFile={handleLoadIslandFile}
+        onUiTap={handleUiTap}
       />
     </main>
   );

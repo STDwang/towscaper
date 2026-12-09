@@ -1,0 +1,421 @@
+{
+  "generatedAt": "2026-12-09T12:26:27.852Z",
+  "round": 2,
+  "resolution": "1920x1080",
+  "weatherShotCount": 11,
+  "matrix36Count": 36,
+  "minDrawCalls": 10,
+  "maxDrawCalls": 11,
+  "consoleErrorCount": 0,
+  "consoleErrors": [],
+  "weatherShots": [
+    {
+      "id": "demo_clear_low",
+      "weather": "clear",
+      "cam": "low",
+      "drawCalls": 10,
+      "triangles": 43292,
+      "frameMs": 0.6
+    },
+    {
+      "id": "demo_clear_default",
+      "weather": "clear",
+      "cam": "default",
+      "drawCalls": 10,
+      "triangles": 43292,
+      "frameMs": 0.3
+    },
+    {
+      "id": "demo_drizzle_low",
+      "weather": "drizzle",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.5
+    },
+    {
+      "id": "demo_drizzle_default",
+      "weather": "drizzle",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.4
+    },
+    {
+      "id": "demo_storm_low",
+      "weather": "storm",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.5
+    },
+    {
+      "id": "demo_storm_default",
+      "weather": "storm",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.5
+    },
+    {
+      "id": "demo_mist_low",
+      "weather": "mist",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.3
+    },
+    {
+      "id": "demo_mist_default",
+      "weather": "mist",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.6
+    },
+    {
+      "id": "demo_dusk_storm_low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.4
+    },
+    {
+      "id": "demo_night_drizzle_low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.5
+    },
+    {
+      "id": "demo_noon_clear_low",
+      "drawCalls": 10,
+      "triangles": 43292,
+      "frameMs": 0.7
+    }
+  ],
+  "matrix36": [
+    {
+      "id": "demo_dawn_default",
+      "island": "demo",
+      "time": "dawn",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.6
+    },
+    {
+      "id": "demo_dawn_low",
+      "island": "demo",
+      "time": "dawn",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.3
+    },
+    {
+      "id": "demo_dawn_far",
+      "island": "demo",
+      "time": "dawn",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.7
+    },
+    {
+      "id": "demo_noon_default",
+      "island": "demo",
+      "time": "noon",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.6
+    },
+    {
+      "id": "demo_noon_low",
+      "island": "demo",
+      "time": "noon",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.6
+    },
+    {
+      "id": "demo_noon_far",
+      "island": "demo",
+      "time": "noon",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.4
+    },
+    {
+      "id": "demo_dusk_default",
+      "island": "demo",
+      "time": "dusk",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.4
+    },
+    {
+      "id": "demo_dusk_low",
+      "island": "demo",
+      "time": "dusk",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.6
+    },
+    {
+      "id": "demo_dusk_far",
+      "island": "demo",
+      "time": "dusk",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.4
+    },
+    {
+      "id": "demo_night_default",
+      "island": "demo",
+      "time": "night",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.5
+    },
+    {
+      "id": "demo_night_low",
+      "island": "demo",
+      "time": "night",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.3
+    },
+    {
+      "id": "demo_night_far",
+      "island": "demo",
+      "time": "night",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 43292,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261206_dawn_default",
+      "island": "random_20261206",
+      "time": "dawn",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.6
+    },
+    {
+      "id": "random_20261206_dawn_low",
+      "island": "random_20261206",
+      "time": "dawn",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.2
+    },
+    {
+      "id": "random_20261206_dawn_far",
+      "island": "random_20261206",
+      "time": "dawn",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.5
+    },
+    {
+      "id": "random_20261206_noon_default",
+      "island": "random_20261206",
+      "time": "noon",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.7
+    },
+    {
+      "id": "random_20261206_noon_low",
+      "island": "random_20261206",
+      "time": "noon",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "id": "random_20261206_noon_far",
+      "island": "random_20261206",
+      "time": "noon",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "id": "random_20261206_dusk_default",
+      "island": "random_20261206",
+      "time": "dusk",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.5
+    },
+    {
+      "id": "random_20261206_dusk_low",
+      "island": "random_20261206",
+      "time": "dusk",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "id": "random_20261206_dusk_far",
+      "island": "random_20261206",
+      "time": "dusk",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.7
+    },
+    {
+      "id": "random_20261206_night_default",
+      "island": "random_20261206",
+      "time": "night",
+      "cam": "default",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261206_night_low",
+      "island": "random_20261206",
+      "time": "night",
+      "cam": "low",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "id": "random_20261206_night_far",
+      "island": "random_20261206",
+      "time": "night",
+      "cam": "far",
+      "drawCalls": 11,
+      "triangles": 73764,
+      "frameMs": 0.4
+    },
+    {
+      "id": "random_20261209_dawn_default",
+      "island": "random_20261209",
+      "time": "dawn",
+      "cam": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.5
+    },
+    {
+      "id": "random_20261209_dawn_low",
+      "island": "random_20261209",
+      "time": "dawn",
+      "cam": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261209_dawn_far",
+      "island": "random_20261209",
+      "time": "dawn",
+      "cam": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261209_noon_default",
+      "island": "random_20261209",
+      "time": "noon",
+      "cam": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.2
+    },
+    {
+      "id": "random_20261209_noon_low",
+      "island": "random_20261209",
+      "time": "noon",
+      "cam": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.4
+    },
+    {
+      "id": "random_20261209_noon_far",
+      "island": "random_20261209",
+      "time": "noon",
+      "cam": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.2
+    },
+    {
+      "id": "random_20261209_dusk_default",
+      "island": "random_20261209",
+      "time": "dusk",
+      "cam": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261209_dusk_low",
+      "island": "random_20261209",
+      "time": "dusk",
+      "cam": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261209_dusk_far",
+      "island": "random_20261209",
+      "time": "dusk",
+      "cam": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.3
+    },
+    {
+      "id": "random_20261209_night_default",
+      "island": "random_20261209",
+      "time": "night",
+      "cam": "default",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.2
+    },
+    {
+      "id": "random_20261209_night_low",
+      "island": "random_20261209",
+      "time": "night",
+      "cam": "low",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.2
+    },
+    {
+      "id": "random_20261209_night_far",
+      "island": "random_20261209",
+      "time": "night",
+      "cam": "far",
+      "drawCalls": 10,
+      "triangles": 48722,
+      "frameMs": 0.2
+    }
+  ]
+}

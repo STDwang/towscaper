@@ -23,6 +23,8 @@ export interface IslandSavePayload {
   version: typeof ISLAND_SAVE_VERSION;
   seed: number;
   chunks: string[];
+  /** 时辰 0..1（晨 0 -> 午 0.33 -> 暮 0.67 -> 夜 1）；旧存档缺省时默认 0（晨） */
+  timeOfDay?: number;
   /** 规范化升序排列的体素元组：[quadId, y, palette] */
   voxels: Array<[number, number, PaletteId]>;
 }
@@ -31,7 +33,13 @@ export interface LoadedIsland {
   version: (typeof LEGACY_ISLAND_SAVE_VERSIONS)[number] | typeof ISLAND_SAVE_VERSION;
   seed: number;
   chunks: string[];
+  timeOfDay: number;
   voxels: VoxelGrid;
+}
+
+function clampTimeOfDay(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.round(Math.min(1, Math.max(0, value)) * 1000) / 1000;
 }
 
 export function remapLegacyIsland(
@@ -60,6 +68,7 @@ export function serializeIsland(
   voxels: VoxelGrid,
   seed: number,
   chunks: readonly string[] = DEFAULT_INFINITE_GRID_CHUNKS,
+  timeOfDay = 0,
 ): string {
   const list = Array.from(voxels.values()).sort((a, b) =>
     a.quadId !== b.quadId ? a.quadId - b.quadId : a.y - b.y,
@@ -68,6 +77,7 @@ export function serializeIsland(
     version: ISLAND_SAVE_VERSION,
     seed: Math.trunc(seed),
     chunks: [...chunks],
+    timeOfDay: clampTimeOfDay(timeOfDay),
     voxels: list.map((v) => [v.quadId, v.y, v.palette]),
   };
   return JSON.stringify(payload);
@@ -150,10 +160,14 @@ export function deserializeIsland(text: string, grid?: IrregularQuadGrid): Loade
     voxels.set(coordKey(quadId, y), data);
   }
 
+  const timeOfDay =
+    obj.timeOfDay === undefined ? 0 : clampTimeOfDay(obj.timeOfDay);
+
   return {
     version: obj.version,
     seed: Math.trunc(obj.seed),
     chunks,
+    timeOfDay,
     voxels,
   };
 }
@@ -178,11 +192,12 @@ export function saveIslandToStorage(
   storage?: StorageLike | null,
   key = DEFAULT_STORAGE_KEY,
   chunks: readonly string[] = DEFAULT_INFINITE_GRID_CHUNKS,
+  timeOfDay = 0,
 ): boolean {
   const target = storage === undefined ? resolveDefaultStorage() : storage;
   if (!target) return false;
   try {
-    target.setItem(key, serializeIsland(voxels, seed, chunks));
+    target.setItem(key, serializeIsland(voxels, seed, chunks, timeOfDay));
     return true;
   } catch {
     return false;

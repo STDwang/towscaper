@@ -67,4 +67,43 @@ test('legacy saves map cell positions into the expanded canvas', () => {
 
   assert.equal(migrated.size, 1);
   assert.equal(migrated.has(coordKey(expectedQuad.id, 1)), true);
+  assert.equal(loaded.timeOfDay, 0);
 });
+
+test('[S1] island saves round-trip timeOfDay and default legacy saves to dawn (0)', () => {
+  const grid = createInfiniteQuadGrid(20261209);
+  const chunks = getInfiniteGridChunkKeys(grid);
+  const voxels = new Map();
+  setVoxel(grid, voxels, 0, 0, 'fen');
+  setVoxel(grid, voxels, 0, 1, 'fen');
+
+  // Round-trip dusk (0.67) and night (1.0)
+  const duskText = serializeIsland(voxels, 20261209, chunks, 0.67);
+  const duskLoaded = deserializeIsland(duskText, grid);
+  assert.equal(duskLoaded.timeOfDay, 0.67);
+
+  const nightText = serializeIsland(voxels, 20261209, chunks, 1);
+  const nightLoaded = deserializeIsland(nightText, grid);
+  assert.equal(nightLoaded.timeOfDay, 1);
+
+  // Out-of-range values are clamped safely into [0, 1]
+  const clampedHigh = deserializeIsland(
+    JSON.stringify({ version: 4, seed: 20261209, chunks, timeOfDay: 3.5, voxels: [[0, 0, 'fen']] }),
+    grid,
+  );
+  assert.equal(clampedHigh.timeOfDay, 1);
+
+  const clampedInvalid = deserializeIsland(
+    JSON.stringify({ version: 4, seed: 20261209, chunks, timeOfDay: 'bad', voxels: [[0, 0, 'fen']] }),
+    grid,
+  );
+  assert.equal(clampedInvalid.timeOfDay, 0);
+
+  // Legacy v4 save without timeOfDay field defaults to 0 (dawn)
+  const legacyV4 = deserializeIsland(
+    JSON.stringify({ version: 4, seed: 20261209, chunks, voxels: [[0, 0, 'fen']] }),
+    grid,
+  );
+  assert.equal(legacyV4.timeOfDay, 0);
+});
+

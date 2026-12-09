@@ -1984,6 +1984,206 @@ export function buildSparrow(
   return { group, wingL, wingR };
 }
 
+export interface InstancedSparrowFlock {
+  readonly mesh: THREE.InstancedMesh;
+  setBird(
+    index: number,
+    position: THREE.Vector3,
+    rotation: THREE.Euler,
+    scale: number,
+    flapRad: number,
+  ): void;
+  setNightFactor(nightFactor: number): void;
+  commit(): void;
+  dispose(): void;
+}
+
+const _sparrowDummy = new THREE.Object3D();
+const _sparrowColor = new THREE.Color();
+
+/**
+ * Single-draw-call articulated sparrow flock (`THREE.InstancedMesh`):
+ * Merges all 19 silhouette boxes of the house sparrow with per-vertex pigment colors and
+ * a `aWingSide` attribute (-1 left wing, 0 body, +1 right wing), animating wing flaps in
+ * the vertex shader via per-instance `aFlap` so all sparrows render in 1 Draw Call.
+ */
+export function createInstancedSparrowFlock(count: number): InstancedSparrowFlock {
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const srcPos = unitBox.getAttribute('position');
+  const srcNorm = unitBox.getAttribute('normal');
+  const srcIdx = unitBox.getIndex()!;
+
+  interface SparrowPart {
+    sx: number;
+    sy: number;
+    sz: number;
+    px: number;
+    py: number;
+    pz: number;
+    hex: string;
+    wingSide: number;
+  }
+
+  const BODY = '#8C684A';
+  const WING = '#594438';
+  const BELLY = '#D6C19B';
+  const BEAK = '#B47B3F';
+  const EYE = '#20262B';
+
+  const parts: SparrowPart[] = [
+    { sx: 0.062, sy: 0.05, sz: 0.12, px: 0, py: 0, pz: 0, hex: BODY, wingSide: 0 },
+    { sx: 0.046, sy: 0.035, sz: 0.072, px: 0, py: -0.006, pz: 0.026, hex: BELLY, wingSide: 0 },
+    { sx: 0.044, sy: 0.04, sz: 0.045, px: 0, py: 0.033, pz: 0.093, hex: BODY, wingSide: 0 },
+    { sx: 0.038, sy: 0.012, sz: 0.032, px: 0, py: 0.052, pz: 0.087, hex: WING, wingSide: 0 },
+    { sx: 0.018, sy: 0.018, sz: 0.018, px: 0, py: 0.012, pz: 0.075, hex: WING, wingSide: 0 },
+    { sx: 0.014, sy: 0.012, sz: 0.028, px: 0, py: 0.026, pz: 0.126, hex: BEAK, wingSide: 0 },
+    // Left wing (pivot at -0.028, 0.018, -0.005)
+    { sx: 0.078, sy: 0.014, sz: 0.078, px: -0.028 - 0.036, py: 0.018, pz: -0.01, hex: WING, wingSide: -1 },
+    { sx: 0.052, sy: 0.01, sz: 0.025, px: -0.028 - 0.068, py: 0.017, pz: -0.031, hex: BODY, wingSide: -1 },
+    // Right wing (pivot at +0.028, 0.018, -0.005)
+    { sx: 0.078, sy: 0.014, sz: 0.078, px: 0.028 + 0.036, py: 0.018, pz: -0.01, hex: WING, wingSide: 1 },
+    { sx: 0.052, sy: 0.01, sz: 0.025, px: 0.028 + 0.068, py: 0.017, pz: -0.031, hex: BODY, wingSide: 1 },
+  ];
+  for (const side of [-1, 1]) {
+    parts.push(
+      { sx: 0.006, sy: 0.006, sz: 0.006, px: side * 0.02, py: 0.037, pz: 0.108, hex: EYE, wingSide: 0 },
+      { sx: 0.006, sy: 0.028, sz: 0.006, px: side * 0.018, py: -0.036, pz: -0.012, hex: BEAK, wingSide: 0 },
+      { sx: 0.006, sy: 0.005, sz: 0.02, px: side * 0.018, py: -0.05, pz: 0.001, hex: BEAK, wingSide: 0 },
+    );
+  }
+  for (const side of [-1, 0, 1]) {
+    parts.push({ sx: 0.018, sy: 0.012, sz: 0.07, px: side * 0.014, py: 0.002, pz: -0.088, hex: WING, wingSide: 0 });
+  }
+
+  const vertsPerBox = srcPos.count;
+  const idxPerBox = srcIdx.count;
+  const totalVerts = parts.length * vertsPerBox;
+  const totalIndices = parts.length * idxPerBox;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const wingSides = new Float32Array(totalVerts);
+  const indices = new Uint16Array(totalIndices);
+
+  for (let p = 0; p < parts.length; p++) {
+    const part = parts[p];
+    _sparrowColor.set(part.hex);
+    const vBase = p * vertsPerBox;
+    for (let v = 0; v < vertsPerBox; v++) {
+      const dst = vBase + v;
+      const o3 = dst * 3;
+      positions[o3] = srcPos.getX(v) * part.sx + part.px;
+      positions[o3 + 1] = srcPos.getY(v) * part.sy + part.py;
+      positions[o3 + 2] = srcPos.getZ(v) * part.sz + part.pz;
+      normals[o3] = srcNorm.getX(v);
+      normals[o3 + 1] = srcNorm.getY(v);
+      normals[o3 + 2] = srcNorm.getZ(v);
+      colors[o3] = _sparrowColor.r;
+      colors[o3 + 1] = _sparrowColor.g;
+      colors[o3 + 2] = _sparrowColor.b;
+      wingSides[dst] = part.wingSide;
+    }
+    const iBase = p * idxPerBox;
+    for (let i = 0; i < idxPerBox; i++) {
+      indices[iBase + i] = srcIdx.getX(i) + vBase;
+    }
+  }
+  unitBox.dispose();
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aWingSide', new THREE.BufferAttribute(wingSides, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+
+  const flapArray = new Float32Array(count);
+  const flapAttr = new THREE.InstancedBufferAttribute(flapArray, 1);
+  flapAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('aFlap', flapAttr);
+
+  const uniforms = {
+    uNightFactor: { value: 0 },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute vec3 aColor;
+      attribute float aWingSide;
+      attribute float aFlap;
+      varying vec3 vColor;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec3 pos = position;
+        vec3 nrm = normal;
+        if (abs(aWingSide) > 0.5) {
+          vec3 pivot = vec3(aWingSide * 0.028, 0.018, -0.005);
+          float angle = aWingSide < 0.0 ? aFlap : -aFlap;
+          float c = cos(angle);
+          float s = sin(angle);
+          vec3 rel = pos - pivot;
+          pos = pivot + vec3(rel.x * c - rel.y * s, rel.x * s + rel.y * c, rel.z);
+          nrm = vec3(nrm.x * c - nrm.y * s, nrm.x * s + nrm.y * c, nrm.z);
+        }
+        mat4 instMat = modelMatrix * instanceMatrix;
+        vWorldNormal = normalize(mat3(instMat) * nrm);
+        vColor = aColor;
+        gl_Position = projectionMatrix * viewMatrix * instMat * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uNightFactor;
+      varying vec3 vColor;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
+        vec3 L = normalize(vec3(0.52, 0.78, 0.35));
+        float ndl = max(dot(N, L), 0.0);
+        float hemi = smoothstep(-0.7, 0.8, N.y);
+        vec3 fill = mix(vec3(0.42, 0.48, 0.54), vec3(0.72, 0.76, 0.78), hemi);
+        vec3 sun = vec3(1.0, 0.88, 0.72) * ndl * 0.78;
+        vec3 col = vColor * (fill + sun) * mix(1.0, 0.42, uNightFactor);
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+
+  const mesh = new THREE.InstancedMesh(geo, mat, count);
+  mesh.name = 'sparrow-flock-instanced';
+  mesh.frustumCulled = false;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+
+  return {
+    mesh,
+    setBird(index, position, rotation, scale, flapRad) {
+      if (index < 0 || index >= count) return;
+      _sparrowDummy.position.copy(position);
+      _sparrowDummy.rotation.copy(rotation);
+      _sparrowDummy.scale.setScalar(scale);
+      _sparrowDummy.updateMatrix();
+      mesh.setMatrixAt(index, _sparrowDummy.matrix);
+      flapArray[index] = flapRad;
+    },
+    setNightFactor(nightFactor) {
+      uniforms.uNightFactor.value = nightFactor;
+    },
+    commit() {
+      mesh.instanceMatrix.needsUpdate = true;
+      flapAttr.needsUpdate = true;
+    },
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+    },
+  };
+}
+
 /**
  * Dispatcher building the appropriate 3D architecture group for an evaluated quad cell.
  */

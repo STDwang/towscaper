@@ -26,7 +26,12 @@ import {
   type ToolMode,
 } from '../game/types';
 import type { BuildEnvironmentSettings } from '../render/environmentSettings';
-import { getTimeOfDayState } from '../render/environmentSettings';
+import {
+  SUN_ELEVATION_MAX_DEG,
+  SUN_ELEVATION_MIN_DEG,
+  TIME_OF_DAY_PRESETS,
+  getTimeOfDayState,
+} from '../render/environmentSettings';
 
 interface WeatherPreset {
   id: string;
@@ -35,12 +40,12 @@ interface WeatherPreset {
   settings: Partial<BuildEnvironmentSettings>;
 }
 
-/** 四种江南天气册页：一键切换雨、雾、风与日光 */
+/** 四种江南天气册页：仅调节雨、雾、风，不与时辰主光方向/强度冲突 */
 const WEATHER_PRESETS: WeatherPreset[] = [
-  { id: 'clear', name: '晴岚', hint: '天朗云淡，海面碎银', settings: { rainIntensity: 0, fogIntensity: 0.12, windStrength: 0.22, lightIntensity: 1.15, sunElevationDeg: 52 } },
-  { id: 'drizzle', name: '烟雨', hint: '斜风细雨，水面点点', settings: { rainIntensity: 0.32, fogIntensity: 0.36, windStrength: 0.3, lightIntensity: 0.95, sunElevationDeg: 46 } },
-  { id: 'storm', name: '骤雨', hint: '急雨压城，浪涌风啸', settings: { rainIntensity: 0.92, fogIntensity: 0.3, windStrength: 0.82, lightIntensity: 0.72, sunElevationDeg: 40 } },
-  { id: 'mist', name: '晨雾', hint: '低日斜照，雾锁水乡', settings: { rainIntensity: 0.02, fogIntensity: 0.86, windStrength: 0.12, lightIntensity: 0.88, sunElevationDeg: 20 } },
+  { id: 'clear', name: '晴岚', hint: '天朗云淡，水面清澄', settings: { rainIntensity: 0, fogIntensity: 0.12, windStrength: 0.22 } },
+  { id: 'drizzle', name: '烟雨', hint: '斜风细雨，水面点点', settings: { rainIntensity: 0.32, fogIntensity: 0.36, windStrength: 0.3 } },
+  { id: 'storm', name: '骤雨', hint: '急雨压城，浪涌风啸', settings: { rainIntensity: 0.92, fogIntensity: 0.3, windStrength: 0.82 } },
+  { id: 'mist', name: '晨雾', hint: '薄雾轻笼，烟波浩渺', settings: { rainIntensity: 0.02, fogIntensity: 0.86, windStrength: 0.12 } },
 ];
 
 function matchesPreset(env: BuildEnvironmentSettings, preset: WeatherPreset): boolean {
@@ -88,6 +93,7 @@ export interface HudOverlayProps {
   onClearIsland: () => void;
   onSaveIsland: () => void;
   onLoadIslandFile: (file: File) => void | Promise<void>;
+  onUiTap?: (variant?: 'default' | 'preset') => void;
 }
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -119,6 +125,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onClearIsland,
   onSaveIsland,
   onLoadIslandFile,
+  onUiTap,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [environmentPanelOpen, setEnvironmentPanelOpen] = React.useState(false);
@@ -132,26 +139,31 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const weatherLabel = describeWeather(environmentSettings);
   const mutedText = 'text-[#5D5140]';
   const subtleDivider = 'bg-[#2A2218]/18';
+  const elevationSpan = SUN_ELEVATION_MAX_DEG - SUN_ELEVATION_MIN_DEG;
   const setSunDirectionFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
     const y = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
     onEnvironmentSettingsChange({
       sunAzimuthDeg: x * 360 - 180,
-      sunElevationDeg: 80 - y * 70,
+      sunElevationDeg: SUN_ELEVATION_MAX_DEG - y * elevationSpan,
     });
   };
   const handleDirectionKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 10 : 5;
-    let azimuth = environmentSettings.sunAzimuthDeg;
-    let elevation = environmentSettings.sunElevationDeg;
-    if (event.key === 'ArrowLeft') azimuth -= step;
-    else if (event.key === 'ArrowRight') azimuth += step;
-    else if (event.key === 'ArrowUp') elevation += step;
-    else if (event.key === 'ArrowDown') elevation -= step;
-    else return;
-    event.preventDefault();
-    onEnvironmentSettingsChange({ sunAzimuthDeg: azimuth, sunElevationDeg: elevation });
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      onEnvironmentSettingsChange({ sunAzimuthDeg: environmentSettings.sunAzimuthDeg - step });
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      onEnvironmentSettingsChange({ sunAzimuthDeg: environmentSettings.sunAzimuthDeg + step });
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      onEnvironmentSettingsChange({ sunElevationDeg: environmentSettings.sunElevationDeg + step });
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      onEnvironmentSettingsChange({ sunElevationDeg: environmentSettings.sunElevationDeg - step });
+    }
   };
 
   // Pure Photo Mode: 100% unobstructed canvas, tap anywhere to restore
@@ -186,11 +198,15 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       <div className="flex items-start justify-between gap-3">
         {/* 左上角：宋画册页竖排题款与朱文印 */}
         <div className="pointer-events-auto relative flex items-start gap-3">
-          {/* 竖排题款与下方朱文印（落于左上绢本留白区） */}
+          {/* 竖排题款与下方朱文印（落于左上绢本留白区；夜间自适应月白墨色保可读性） */}
           <div className="flex flex-col items-center gap-1.5 select-none">
             <h1
               style={{ writingMode: 'vertical-rl' }}
-              className="font-editorial text-base font-semibold tracking-[0.28em] text-[#241C14] sm:text-xl"
+              className={`font-editorial text-base font-semibold tracking-[0.28em] transition-colors duration-300 sm:text-xl ${
+                timeOfDay.nightFactor > 0.65
+                  ? 'text-[#EFE6D2] drop-shadow-[0_1px_4px_rgba(10,18,28,0.75)]'
+                  : 'text-[#241C14]'
+              }`}
             >
               口袋江南
             </h1>
@@ -202,7 +218,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           <div className="mt-0.5 flex flex-col items-start gap-1.5">
             {/* 实时建造状态 */}
-            <div className="hidden items-center gap-1.5 text-[11px] tracking-[0.08em] text-[#5D5140] sm:flex">
+            <div
+              className={`hidden items-center gap-1.5 text-[11px] tracking-[0.08em] transition-colors duration-300 sm:flex ${
+                timeOfDay.nightFactor > 0.65
+                  ? 'text-[#D6CFC0] drop-shadow-[0_1px_3px_rgba(10,18,28,0.75)]'
+                  : 'text-[#5D5140]'
+              }`}
+            >
               <span data-testid="voxel-count" className="tabular-nums">
                 {blockCount} 块
               </span>
@@ -230,7 +252,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               ) : (
                 <Sun className="h-3.5 w-3.5 shrink-0 text-[#B5813A]" />
               )}
-              <span>{weatherLabel}</span>
+              <span>{timeOfDay.label} · {weatherLabel}</span>
             </button>
           </div>
         </div>
@@ -264,7 +286,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           <button
             type="button"
-            onClick={() => setEnvironmentPanelOpen((open) => !open)}
+            onClick={() => {
+              onUiTap?.('default');
+              setEnvironmentPanelOpen((open) => !open);
+            }}
             aria-label={environmentPanelOpen ? '关闭光照与天气设置' : '光照与天气设置'}
             aria-expanded={environmentPanelOpen}
             title="调节天气、日光、风雨雾与环境声"
@@ -300,26 +325,48 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <span className={`text-[10px] tracking-[0.08em] ${mutedText}`}>{timeOfDay.label} · {weatherLabel}</span>
           </div>
 
-          <label className="mb-3 block">
-            <span className="mb-1 flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1.5"><Sun className="h-3.5 w-3.5" />时辰</span>
-              <span data-testid="time-of-day-label" className={mutedText}>{timeOfDay.label}</span>
-            </span>
-            <input
-              aria-label="时辰"
-              data-testid="time-of-day"
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={environmentSettings.timeOfDay}
-              onChange={(event) => onEnvironmentSettingsChange({ timeOfDay: Number(event.currentTarget.value) })}
-              className="h-4 w-full cursor-pointer accent-[#C2452F]"
-            />
-            <span aria-hidden="true" className={`flex justify-between text-[9px] ${mutedText}`}>
-              <span>晨</span><span>午</span><span>暮</span><span>夜</span>
-            </span>
-          </label>
+          <div className="mb-3">
+            <label className="block">
+              <span className="mb-1 flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5"><Sun className="h-3.5 w-3.5" />时辰</span>
+                <span data-testid="time-of-day-label" className={mutedText}>{timeOfDay.label}</span>
+              </span>
+              <input
+                aria-label="时辰"
+                data-testid="time-of-day"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={environmentSettings.timeOfDay}
+                onChange={(event) => onEnvironmentSettingsChange({ timeOfDay: Number(event.currentTarget.value) })}
+                className="h-4 w-full cursor-pointer accent-[#C2452F]"
+              />
+            </label>
+            <div role="group" aria-label="快捷时辰" className="mt-1.5 grid grid-cols-4 gap-1.5">
+              {TIME_OF_DAY_PRESETS.map((preset) => {
+                const active = timeOfDay.key === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    data-testid={`tod-${preset.key}`}
+                    aria-pressed={active}
+                    title={`${preset.label} · ${preset.hint}`}
+                    onClick={() => {
+                      onUiTap?.('preset');
+                      onEnvironmentSettingsChange({ timeOfDay: preset.at });
+                    }}
+                    className={`flex h-7 items-center justify-center rounded-[3px] text-[11px] tracking-[0.14em] ${
+                      active ? activeSealBtn : inkLineBtn
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* 四时天气预设 */}
           <div role="group" aria-label="天气预设" className="mb-3 grid grid-cols-4 gap-1.5">
@@ -332,7 +379,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   data-testid={`weather-${preset.id}`}
                   aria-pressed={active}
                   title={preset.hint}
-                  onClick={() => onEnvironmentSettingsChange(preset.settings)}
+                  onClick={() => {
+                    onUiTap?.('preset');
+                    onEnvironmentSettingsChange(preset.settings);
+                  }}
                   className={`flex h-11 flex-col items-center justify-center rounded-[3px] text-[12px] leading-tight tracking-[0.12em] ${
                     active ? activeSealBtn : inkLineBtn
                   }`}
@@ -353,6 +403,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
             <div
               role="group"
+              data-testid="sun-direction-pad"
               aria-label="日光方向控制板，可用方向键调整"
               tabIndex={0}
               onPointerDown={(event) => {
@@ -363,7 +414,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 if (event.buttons !== 0) setSunDirectionFromPointer(event);
               }}
               onKeyDown={handleDirectionKeyDown}
-              className="relative h-24 touch-none overflow-hidden rounded-[3px] border border-[#2A2218]/28 bg-[#8BA6A2]/35 focus-visible:outline-2 focus-visible:outline-[#C2452F]"
+              className="relative h-24 touch-none overflow-hidden rounded-[3px] border border-[#2A2218]/28 bg-gradient-to-b from-[#C7DDDA]/75 via-[#B9B2A2]/50 to-[#2B465A]/85 focus-visible:outline-2 focus-visible:outline-[#C2452F]"
             >
               <div aria-hidden="true" className="absolute inset-0 grid grid-cols-3 grid-rows-3">
                 {Array.from({ length: 9 }, (_, index) => (
@@ -372,14 +423,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#F8E8B4] bg-[#C2452F] shadow-[0_1px_5px_rgba(42,34,24,0.42)]"
+                className="pointer-events-none absolute inset-x-0 border-t border-dashed border-[#F4EBDA]/65"
+                style={{
+                  top: `${8 + (SUN_ELEVATION_MAX_DEG / elevationSpan) * 84}%`,
+                }}
+              />
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#F8E8B4] shadow-[0_1px_5px_rgba(42,34,24,0.42)] ${
+                  timeOfDay.nightFactor > 0.65 ? 'bg-[#E8B856]' : 'bg-[#C2452F]'
+                }`}
                 style={{
                   left: `${8 + ((environmentSettings.sunAzimuthDeg + 180) / 360) * 84}%`,
-                  top: `${8 + ((80 - environmentSettings.sunElevationDeg) / 70) * 84}%`,
+                  top: `${8 + ((SUN_ELEVATION_MAX_DEG - environmentSettings.sunElevationDeg) / elevationSpan) * 84}%`,
                 }}
               />
             </div>
-            <p className={`mt-1 text-[10px] tracking-[0.04em] ${mutedText}`}>拖动光点；方向键微调，Shift 加速</p>
+            <p className={`mt-1 text-[10px] tracking-[0.04em] ${mutedText}`}>拖动光点（下移入夜亮窗）；方向键微调，Shift 加速</p>
           </div>
 
           <label className="mb-3 block">
@@ -452,7 +512,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           <label className="block">
             <span className="mb-1 flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1.5"><Waves className="h-3.5 w-3.5" />海浪雨声</span>
+              <span className="flex items-center gap-1.5"><Waves className="h-3.5 w-3.5" />环境声景</span>
               <span className={mutedText}>{muted ? '已静音' : `${Math.round(ambienceVolume * 100)}%`}</span>
             </span>
             <input
@@ -467,7 +527,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             />
           </label>
           <p className={`mt-2 text-[10px] leading-relaxed tracking-[0.04em] ${mutedText}`}>
-            云会随风飘移聚散，海面映出云影与日光；轻点画面即可听到海浪、雨声与风声。
+            轻点画面即随晨午暮夜流转水声、风声、舟橹与江南市井天籁，远近随镜而动。
           </p>
         </section>
       )}

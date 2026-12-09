@@ -6,11 +6,19 @@ export interface SilkWaterSystem {
   update(elapsedTime: number, camera?: THREE.Camera): void;
   impact(x: number, z: number, elapsedTime: number, strength?: number): void;
   setIsland(centerX: number, centerZ: number, radius: number): void;
+  setPalette(
+    waterColor: string,
+    waterLight: string,
+    waterFar: string,
+    inkColor: string,
+    foamColor: string,
+  ): void;
+  setRippleEnabled(enabled: boolean): void;
   setVisible(visible: boolean): void;
   dispose(): void;
 }
 
-const IMPACT_COUNT = 8;
+const IMPACT_COUNT = 12;
 const SEA_SIZE = 640;
 
 /**
@@ -32,6 +40,7 @@ export function createSilkWaterSystem(atmosphere: AtmosphereState): SilkWaterSys
     uInkColor: { value: new THREE.Color('#23282B') },
     uFoamColor: { value: new THREE.Color('#F3F1E6') },
     uIsland: { value: new THREE.Vector3(0, 0, 3) },
+    uRippleStrength: { value: 1.0 },
     uImpacts: {
       value: Array.from({ length: IMPACT_COUNT }, () => new THREE.Vector4(0, 0, -100, 0)),
     },
@@ -62,6 +71,7 @@ export function createSilkWaterSystem(atmosphere: AtmosphereState): SilkWaterSys
       uniform vec3 uInkColor;
       uniform vec3 uFoamColor;
       uniform vec3 uIsland;
+      uniform float uRippleStrength;
       uniform vec4 uImpacts[${IMPACT_COUNT}];
       varying vec3 vWorldPos;
 
@@ -78,31 +88,36 @@ export function createSilkWaterSystem(atmosphere: AtmosphereState): SilkWaterSys
         return (1.0 - smoothstep(0.0, fw * 1.15, dist)) * arcMask;
       }
 
-      // 雨点入海：两层错位网格，每格一个随机节奏的同心双环
-      float rainRipples(vec2 xz) {
-        float acc = 0.0;
-        for (int L = 0; L < 2; L++) {
+      // S4 水面雨点涟漪：三层错位宋画水墨同心环（x = 绢白浅波脊，y = 青墨微阴影环）
+      vec2 rainRipples(vec2 xz) {
+        float silkAcc = 0.0;
+        float inkAcc = 0.0;
+        for (int L = 0; L < 3; L++) {
           float fl = float(L);
-          float cellSize = mix(0.85, 0.57, fl);
-          vec2 p = xz / cellSize + fl * 7.31;
+          float cellSize = L == 0 ? 1.08 : (L == 1 ? 0.74 : 0.52);
+          vec2 p = xz / cellSize + vec2(fl * 7.31, fl * 3.97);
           vec2 cell = floor(p);
           vec2 f = fract(p);
           float h1 = atmoHash(cell + 3.1 + fl * 5.7);
-          float h2 = atmoHash(cell + 11.7);
-          float h3 = atmoHash(cell * 1.37 + 23.9);
-          float isOn = step(h3, uRain * 0.92 + 0.04);
-          vec2 c = vec2(0.4) + vec2(h1, h2) * 0.2;
-          float period = 0.75 + h1 * 0.8;
+          float h2 = atmoHash(cell + 11.7 + fl * 2.3);
+          float h3 = atmoHash(cell * 1.37 + 23.9 + fl * 8.1);
+          float density = L == 2 ? uRain * 0.65 : uRain * 0.88;
+          float isOn = step(h3, density);
+          vec2 c = vec2(0.24) + vec2(h1, h2) * 0.52;
+          float period = (0.95 + h1 * 0.95) * (1.0 - uRain * 0.22);
           float age = fract(uTime / period + h2);
-          float r = age * 0.38;
+          float r = 0.03 + age * 0.34;
           float d = length(f - c);
-          float fw = fwidth(d) + 0.03;
-          float ring = 1.0 - smoothstep(0.0, fw, abs(d - r));
-          float ring2 = 1.0 - smoothstep(0.0, fw, abs(d - r * 0.55));
-          float life = (1.0 - age) * (1.0 - age);
-          acc += (ring + ring2 * 0.55) * life * isOn;
+          float fw = max(fwidth(d) * 1.25, 0.014);
+          float outerCrest = 1.0 - smoothstep(0.0, fw, abs(d - r));
+          float innerCrest = (1.0 - smoothstep(0.0, fw * 0.95, abs(d - r * 0.58))) * smoothstep(0.18, 0.45, age);
+          float outerTrough = 1.0 - smoothstep(0.0, fw * 1.35, abs(d - (r + fw * 0.85)));
+          float env = smoothstep(0.0, 0.09, age) * pow(1.0 - age, 1.75) * isOn;
+          float layerWeight = L == 2 ? 0.55 : 0.78;
+          silkAcc += (outerCrest + innerCrest * 0.52) * env * layerWeight;
+          inkAcc += outerTrough * env * layerWeight * 0.55;
         }
-        return clamp(acc, 0.0, 1.0);
+        return vec2(clamp(silkAcc, 0.0, 1.0), clamp(inkAcc, 0.0, 1.0));
       }
 
       void main() {
@@ -166,9 +181,13 @@ export function createSilkWaterSystem(atmosphere: AtmosphereState): SilkWaterSys
         float sunVis = (1.0 - cloudShadow * 0.85) * (1.0 - uRain * 0.6) * min(uLight, 1.3);
         waterRgb += vec3(1.0, 0.95, 0.84) * (glint * sparkle * 1.1 + pow(sunAlign, 10.0) * 0.06) * sunVis;
 
-        // 雨点涟漪
-        float ripple = rainRipples(xz) * smoothstep(0.02, 0.2, uRain) * (1.0 - smoothstep(16.0, 46.0, camDist));
-        waterRgb = mix(waterRgb, uFoamColor, ripple * 0.5);
+        // S4 雨点涟漪：青墨细环 + 绢白轻脊，干晴归零，随距离柔和淡出
+        float rainGate = smoothstep(0.015, 0.16, uRain) * uRippleStrength * (1.0 - smoothstep(14.0, 42.0, camDist));
+        if (rainGate > 0.005) {
+          vec2 rip = rainRipples(xz) * rainGate;
+          waterRgb = mix(waterRgb, uInkColor, rip.y * 0.32);
+          waterRgb = mix(waterRgb, mix(uWaterLight, uFoamColor, 0.65), rip.x * 0.42);
+        }
 
         // 落块冲击：明暗交替的圆形波峰向外衰减
         float impactWave = 0.0;
@@ -225,6 +244,16 @@ export function createSilkWaterSystem(atmosphere: AtmosphereState): SilkWaterSys
     },
     setIsland(centerX: number, centerZ: number, radius: number) {
       uniforms.uIsland.value.set(centerX, centerZ, Math.max(0, radius * 0.6));
+    },
+    setPalette(waterColor, waterLight, waterFar, inkColor, foamColor) {
+      uniforms.uWaterColor.value.set(waterColor);
+      uniforms.uWaterLight.value.set(waterLight);
+      uniforms.uWaterFar.value.set(waterFar);
+      uniforms.uInkColor.value.set(inkColor);
+      uniforms.uFoamColor.value.set(foamColor);
+    },
+    setRippleEnabled(enabled: boolean) {
+      uniforms.uRippleStrength.value = enabled ? 1.0 : 0.0;
     },
     setVisible(visible: boolean) {
       group.visible = visible;

@@ -1,0 +1,218 @@
+[
+  {
+    "shot": "demo_dawn_default",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1.2
+  },
+  {
+    "shot": "demo_dawn_low",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1
+  },
+  {
+    "shot": "demo_dawn_far",
+    "drawCalls": 12,
+    "triangles": 43292,
+    "frameMs": 182.6
+  },
+  {
+    "shot": "demo_noon_default",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1
+  },
+  {
+    "shot": "demo_noon_low",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 0.9
+  },
+  {
+    "shot": "demo_noon_far",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1.7
+  },
+  {
+    "shot": "demo_dusk_default",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 0.9
+  },
+  {
+    "shot": "demo_dusk_low",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1.3
+  },
+  {
+    "shot": "demo_dusk_far",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1
+  },
+  {
+    "shot": "demo_night_default",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 1.1
+  },
+  {
+    "shot": "demo_night_low",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "demo_night_far",
+    "drawCalls": 11,
+    "triangles": 43292,
+    "frameMs": 0.7
+  },
+  {
+    "shot": "random_20261206_dawn_default",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 1.5
+  },
+  {
+    "shot": "random_20261206_dawn_low",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 1
+  },
+  {
+    "shot": "random_20261206_dawn_far",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261206_noon_default",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261206_noon_low",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 1.2
+  },
+  {
+    "shot": "random_20261206_noon_far",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 1.8
+  },
+  {
+    "shot": "random_20261206_dusk_default",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261206_dusk_low",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.9
+  },
+  {
+    "shot": "random_20261206_dusk_far",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 1
+  },
+  {
+    "shot": "random_20261206_night_default",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261206_night_low",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.9
+  },
+  {
+    "shot": "random_20261206_night_far",
+    "drawCalls": 11,
+    "triangles": 73764,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261209_dawn_default",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.6
+  },
+  {
+    "shot": "random_20261209_dawn_low",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 1
+  },
+  {
+    "shot": "random_20261209_dawn_far",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.7
+  },
+  {
+    "shot": "random_20261209_noon_default",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261209_noon_low",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 1.2
+  },
+  {
+    "shot": "random_20261209_noon_far",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.6
+  },
+  {
+    "shot": "random_20261209_dusk_default",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.9
+  },
+  {
+    "shot": "random_20261209_dusk_low",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.7
+  },
+  {
+    "shot": "random_20261209_dusk_far",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 1.4
+  },
+  {
+    "shot": "random_20261209_night_default",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.8
+  },
+  {
+    "shot": "random_20261209_night_low",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.6
+  },
+  {
+    "shot": "random_20261209_night_far",
+    "drawCalls": 10,
+    "triangles": 48722,
+    "frameMs": 0.9
+  }
+]

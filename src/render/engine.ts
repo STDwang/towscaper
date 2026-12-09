@@ -6,9 +6,21 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { JiangnanAudio } from '../game/audio';
+import { JiangnanAudio, type AudioDiagnostics, type UiTapVariant } from '../game/audio';
+import {
+  computeSpatialAudioParams,
+  type CameraBasis,
+  type SpatialAudioParams,
+  type Vec3Like,
+} from '../game/soundscape';
 import { coordKey, evalSpringScale, type VoxelGrid } from '../game/gridLogic';
 import { VoxelHistory } from '../game/history';
+import {
+  MAX_ACTIVE_CELL_ANIMS,
+  MAX_ACTIVE_PULSES,
+  PlacementChainController,
+  type PlacementChainDiagnostics,
+} from '../game/placementChain';
 import {
   createV2DemoIsland,
   createV2Grid,
@@ -42,14 +54,28 @@ import {
 } from '../game/types';
 import { PLINTH_HEIGHT, levelBottomY, levelTopY } from '../skeleton/constants';
 import { SkeletonSession, type EditOp } from '../skeleton/incremental';
-import { roofWorldYAt } from '../skeleton/roofField';
+import { evaluateLifeProps, type LifeProp } from '../skeleton/props';
 import type { Skeleton } from '../skeleton/types';
+import {
+  MAX_LIVING_INSTANCES,
+  WILDLIFE_CAPS,
+  evaluateWildlifePlan,
+  sampleBoatRoute,
+  sampleWalkerPath,
+  type WildlifePerch,
+  type WildlifePlan,
+} from '../skeleton/wildlife';
 import {
   buildMiniatureLook,
   miniatureDetailUniforms,
   type CellAnimEntry,
   type MiniatureLookHandle,
 } from './looks/miniature/buildMiniatureSkeleton';
+import {
+  LIVING_SPECIES,
+  createInstancedLivingWorld,
+  type InstancedLivingWorld,
+} from './dressing/livingWorld';
 import {
   createDemolishInkSystem,
   createHoverPreview,
@@ -62,7 +88,6 @@ import { InkLinePass } from './looks/miniature/inkLinePass';
 import { createSilkWaterSystem, type SilkWaterSystem } from './looks/miniature/silkWater';
 import { createMaterialLibrary, type JiangnanMaterialLibrary } from './looks/miniature/materials';
 import {
-  buildSparrow,
   createSharedGeometries,
   type SharedGeometries,
 } from './looks/miniature/quadBuilders';
@@ -73,7 +98,14 @@ import {
   type RippledWaterSystem,
 } from './env/skyAndWater';
 import { createAtmosphere, createSongSkyDome, type AtmosphereState, type SongSkyDome } from './env/atmosphere';
-import { createMistBanks, createRainSystem, type MistBankSystem, type RainSystem } from './env/weatherFx';
+import {
+  createMistBanks,
+  createRainSystem,
+  type EaveDripAnchor,
+  type FloraAnchor,
+  type MistBankSystem,
+  type RainSystem,
+} from './env/weatherFx';
 import { createProceduralTextures, type ProceduralTextures } from './looks/miniature/textures';
 import { TiltShiftVignetteShader } from './post/tiltShiftVignette';
 import {
@@ -85,10 +117,19 @@ import {
   type IslandBounds,
 } from './cameraController';
 import { createSeededRandom, defaultRandom, type RandomSource } from './random';
-import { attachCaptureBridge, isCaptureMode, type CaptureTelemetry } from '../capture/bridge';
+import {
+  attachCaptureBridge,
+  isCaptureMode,
+  type CaptureTelemetry,
+  type LifeTraceSummary,
+} from '../capture/bridge';
 import { getGalleryFixtureById } from '../skeleton/galleryFixtures';
 import {
   DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
+  applyEnvironmentUpdate,
+  applyTimeOfDayDefaults,
+  computeWeatherImageryState,
+  getEffectiveLightElevationDeg,
   getTimeOfDayState,
   normalizeBuildEnvironmentSettings,
   type BuildEnvironmentSettings,
@@ -129,6 +170,7 @@ export interface EngineStats {
 
 export interface EngineCallbacks {
   onStatsChange: (stats: EngineStats) => void;
+  onEnvironmentSync?: (settings: BuildEnvironmentSettings) => void;
 }
 
 interface PlacementPulse {
@@ -137,15 +179,6 @@ interface PlacementPulse {
   geo: THREE.BufferGeometry;
   elapsed: number;
   duration: number;
-}
-
-interface WaterRipple {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
-  active: boolean;
-  age: number;
-  duration: number;
-  maxScale: number;
 }
 
 interface SkyLantern {
@@ -159,10 +192,12 @@ interface SkyLantern {
   driftAmp: number;
 }
 
-interface Sparrow {
-  group: THREE.Group;
-  wingL: THREE.Group;
-  wingR: THREE.Group;
+interface BirdAgent {
+  species: 'sparrow' | 'egret';
+  slotIndex: number;
+  position: THREE.Vector3;
+  rotation: THREE.Euler;
+  flapAngle: number;
   radiusX: number;
   radiusZ: number;
   baseY: number;
@@ -177,19 +212,10 @@ interface Sparrow {
   transitionControlB: THREE.Vector3;
   transitionEnd: THREE.Vector3;
   orbitTarget: THREE.Vector3;
-  perch: SparrowPerch | null;
-}
-
-interface SparrowPerch {
-  key: string;
-  roofId: number;
-  position: THREE.Vector3;
-  heading: number;
+  perch: WildlifePerch | null;
 }
 
 interface SmokePuff {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
   origin: THREE.Vector3;
   age: number;
   life: number;
@@ -209,57 +235,32 @@ const _dayHemiSky = new THREE.Color(0xe5f0f4);
 const _dayHemiGnd = new THREE.Color(0x46636d);
 const _nightHemiSky = new THREE.Color(0x284066);
 const _nightHemiGnd = new THREE.Color(0x0f1826);
-const TIME_OF_DAY_PALETTE = [
-  {
-    horizon: new THREE.Color('#C7C7B5'),
-    zenith: new THREE.Color('#A2BFC1'),
-    mist: new THREE.Color('#CCD4CB'),
-    cloudLight: new THREE.Color('#E5E5D8'),
-    cloudShade: new THREE.Color('#9AA7A2'),
-    sea: new THREE.Color('#477476'),
-  },
-  {
-    horizon: new THREE.Color('#E3D8BD'),
-    zenith: new THREE.Color('#9FBFC3'),
-    mist: new THREE.Color('#ECE6D6'),
-    cloudLight: new THREE.Color('#FBF7EC'),
-    cloudShade: new THREE.Color('#A3ABA6'),
-    sea: new THREE.Color('#4F7F7C'),
-  },
-  {
-    horizon: new THREE.Color('#A18F87'),
-    zenith: new THREE.Color('#566574'),
-    mist: new THREE.Color('#7B8186'),
-    cloudLight: new THREE.Color('#B1AAA0'),
-    cloudShade: new THREE.Color('#6A7075'),
-    sea: new THREE.Color('#315661'),
-  },
-  {
-    horizon: new THREE.Color('#394B5A'),
-    zenith: new THREE.Color('#182D42'),
-    mist: new THREE.Color('#435766'),
-    cloudLight: new THREE.Color('#82939B'),
-    cloudShade: new THREE.Color('#354656'),
-    sea: new THREE.Color('#183744'),
-  },
-] as const;
 const _timePaletteHorizon = new THREE.Color();
 const _timePaletteZenith = new THREE.Color();
 const _timePaletteMist = new THREE.Color();
 const _timePaletteCloudLight = new THREE.Color();
 const _timePaletteCloudShade = new THREE.Color();
 const _timePaletteSea = new THREE.Color();
+const _timeSunColor = new THREE.Color();
 const _hoverBuildColor = new THREE.Color('#FFFDF6');
 const _hoverDemolishColor = new THREE.Color('#D95B43');
 
 const DAY_FOG_DENSITY = 0.0085;
 const NIGHT_FOG_DENSITY = 0.0155;
 
-const RIPPLE_POOL_SIZE = 22;
 const SKY_LANTERN_COUNT = 22;
-const SPARROW_COUNT = 4;
+const SPARROW_COUNT = WILDLIFE_CAPS.sparrows;
+const EGRET_COUNT = WILDLIFE_CAPS.egrets;
 const NIGHT_LIGHT_COUNT = 6;
-const SMOKE_PUFFS_PER_CHIMNEY = 3;
+const SMOKE_PUFFS_PER_CHIMNEY = 9;
+const MAX_SMOKE_PUFFS = 72;
+const _smokeDummy = new THREE.Object3D();
+const _livingPos = new THREE.Vector3();
+const _livingRot = new THREE.Euler();
+const _livingTintDefault = new THREE.Color('#FFFFFF');
+const _livingTintCatAlt = new THREE.Color('#D9D3CC');
+const _livingTintBoatAlt = new THREE.Color('#E8E2D4');
+const _livingTintWalkerAlt = new THREE.Color('#EAF4EF');
 
 export class JiangnanEngine {
   private container: HTMLElement;
@@ -339,16 +340,25 @@ export class JiangnanEngine {
   private skyLanternTrailMat: THREE.MeshBasicMaterial;
 
   private sparrowRoot = new THREE.Group();
-  private sparrows: Sparrow[] = [];
-  private sparrowPerches: SparrowPerch[] = [];
+  private livingWorld!: InstancedLivingWorld;
+  private birds: BirdAgent[] = [];
+  private wildlifePlan: WildlifePlan = {
+    sparrowPerches: [],
+    egretPerches: [],
+    roofCats: [],
+    driftingBoats: [],
+    umbrellaWalkers: [],
+  };
+  private wildlifeHasIsland = false;
+  private boatWakeTimers: number[] = [0.6, 1.4];
 
   private smokeRoot = new THREE.Group();
   private smokePuffs: SmokePuff[] = [];
   private smokeSphereGeo = new THREE.SphereGeometry(0.065, 7, 6);
-
-  // Pooled Water Ripples
-  private ripples: WaterRipple[] = [];
-  private rippleCursor = 0;
+  private smokeOpacityArray = new Float32Array(MAX_SMOKE_PUFFS);
+  private smokeOpacityAttr!: THREE.InstancedBufferAttribute;
+  private smokeMat!: THREE.ShaderMaterial;
+  private smokeMesh!: THREE.InstancedMesh;
 
   // Townscaper Irregular Quad World State (v2: 6 环 470 格 + 增量骨架 + 撤销栈)
   private quadGrid: IrregularQuadGrid;
@@ -357,6 +367,8 @@ export class JiangnanEngine {
   private history = new VoxelHistory(256);
   private skeletonSession!: SkeletonSession;
   private miniatureLook: MiniatureLookHandle | null = null;
+  private placementChain = new PlacementChainController();
+  private lastLifeProps: LifeProp[] = [];
   private unlockedWonders = new Set<WonderId>();
   private palette: PaletteId = DEFAULT_PALETTE_ID;
   private toolMode: ToolMode = 'build';
@@ -377,6 +389,15 @@ export class JiangnanEngine {
   private proxyMat = new THREE.MeshBasicMaterial({ visible: false });
 
   private placementPulses: PlacementPulse[] = [];
+
+  // S5 空间声景挂点（由真实骨架、舟船与飞鸟实时供给）
+  private soundEaves: Vec3Like[] = [];
+  private soundTrees: Vec3Like[] = [];
+  private soundStreets: Vec3Like[] = [];
+  private soundBoats: Vec3Like[] = [];
+  private soundBirds: Vec3Like[] = [];
+  private camRightScratch = new THREE.Vector3();
+  private camForwardScratch = new THREE.Vector3();
 
   // Interaction
   private raycaster = new THREE.Raycaster();
@@ -549,23 +570,7 @@ export class JiangnanEngine {
     this.proxyGroup.visible = false;
     this.scene.add(this.proxyGroup);
 
-    // 8. Pooled expanding water ripples.
-    const rippleGeo = new THREE.RingGeometry(0.18, 0.196, 32);
-    rippleGeo.rotateX(-Math.PI / 2);
-    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#2B4243',
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(rippleGeo, mat);
-      mesh.visible = false;
-      mesh.position.y = 0.024;
-      mesh.renderOrder = 4;
-      this.scene.add(mesh);
-      this.ripples.push({ mesh, mat, active: false, age: 0, duration: 0.6, maxScale: 3.2 });
-    }
+    // 8. Expanding water ripples are handled directly inside silkWater's uImpacts shader (0 extra Draw Calls).
 
     // 9. Slanted Rain Streaks (江南烟雨)
     this.rain = createRainSystem(this.rand);
@@ -592,8 +597,9 @@ export class JiangnanEngine {
     this.initSkyLanterns();
     this.scene.add(this.skyLanternRoot);
 
-    // 11. Floating Night River Lanterns (河灯), sparrows and chimney smoke.
+    // 11. Single-batch instanced sparrows and chimney smoke.
     this.initSparrows();
+    this.initSmokeBatch();
     this.scene.add(this.sparrowRoot);
     this.scene.add(this.smokeRoot);
 
@@ -629,8 +635,19 @@ export class JiangnanEngine {
           }
         }
         initialVoxels = filtered;
+        if (saved.timeOfDay > 0) {
+          this.environmentSettings = applyTimeOfDayDefaults(
+            this.environmentSettings,
+            saved.timeOfDay,
+          );
+          this.updateKeyLightPosition();
+        }
       }
     }
+    if (typeof document !== 'undefined') {
+      document.body.dataset.timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay).key;
+    }
+    this.callbacks.onEnvironmentSync?.(this.environmentSettings);
     this.loadIsland(initialVoxels ?? createV2DemoIsland(this.quadGrid), false);
     if (migratedLegacySave) this.persistCurrentIsland();
 
@@ -755,32 +772,106 @@ export class JiangnanEngine {
   }
 
   private initSparrows(): void {
+    this.livingWorld = createInstancedLivingWorld(MAX_LIVING_INSTANCES);
+    this.sparrowRoot.add(this.livingWorld.mesh);
+    this.birds = [];
+
     for (let i = 0; i < SPARROW_COUNT; i++) {
-      const { group, wingL, wingR } = buildSparrow(this.geos, this.materials);
-      group.scale.setScalar(1.7);
-      this.sparrowRoot.add(group);
-      const sparrow: Sparrow = {
-        group,
-        wingL,
-        wingR,
-        radiusX: 3.4 + i * 0.26,
-        radiusZ: 3.0 + i * 0.22,
-        baseY: 4.0 + (i % 2) * 0.35,
-        speed: 0.26 + this.rand() * 0.13,
+      this.birds.push({
+        species: 'sparrow',
+        slotIndex: i,
+        position: new THREE.Vector3(),
+        rotation: new THREE.Euler(),
+        flapAngle: 0,
+        radiusX: 3.2 + i * 0.28,
+        radiusZ: 2.9 + i * 0.24,
+        baseY: 3.6 + (i % 2) * 0.35,
+        speed: 0.28 + this.rand() * 0.12,
         phase: this.rand() * Math.PI * 2,
         index: i,
         state: 'flying',
-        stateTime: this.rand() * 3.2,
-        stateDuration: 7 + this.rand() * 8,
+        stateTime: this.rand() * 2.4,
+        stateDuration: 5.5 + this.rand() * 6.0,
         transitionStart: new THREE.Vector3(),
         transitionControlA: new THREE.Vector3(),
         transitionControlB: new THREE.Vector3(),
         transitionEnd: new THREE.Vector3(),
         orbitTarget: new THREE.Vector3(),
         perch: null,
-      };
-      this.sparrows.push(sparrow);
+      });
     }
+
+    for (let j = 0; j < EGRET_COUNT; j++) {
+      this.birds.push({
+        species: 'egret',
+        slotIndex: SPARROW_COUNT + j,
+        position: new THREE.Vector3(),
+        rotation: new THREE.Euler(),
+        flapAngle: 0,
+        radiusX: 4.2 + j * 0.45,
+        radiusZ: 3.8 + j * 0.4,
+        baseY: 3.9 + (j % 2) * 0.45,
+        speed: 0.17 + this.rand() * 0.06,
+        phase: this.rand() * Math.PI * 2,
+        index: j,
+        state: 'flying',
+        stateTime: this.rand() * 2.8,
+        stateDuration: 6.5 + this.rand() * 6.5,
+        transitionStart: new THREE.Vector3(),
+        transitionControlA: new THREE.Vector3(),
+        transitionControlB: new THREE.Vector3(),
+        transitionEnd: new THREE.Vector3(),
+        orbitTarget: new THREE.Vector3(),
+        perch: null,
+      });
+    }
+  }
+
+  private initSmokeBatch(): void {
+    this.smokeOpacityAttr = new THREE.InstancedBufferAttribute(this.smokeOpacityArray, 1);
+    this.smokeOpacityAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeSphereGeo.setAttribute('aOpacity', this.smokeOpacityAttr);
+    this.smokeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color('#F2F4F0') },
+      },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: /* glsl */ `
+        attribute float aOpacity;
+        varying float vOpacity;
+        varying vec3 vViewNormal;
+        varying vec3 vViewPos;
+        void main() {
+          vOpacity = aOpacity;
+          vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          vViewPos = -mvPos.xyz;
+          vViewNormal = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        varying float vOpacity;
+        varying vec3 vViewNormal;
+        varying vec3 vViewPos;
+        void main() {
+          if (vOpacity < 0.004) discard;
+          float ndv = clamp(abs(dot(normalize(vViewNormal), normalize(vViewPos))), 0.0, 1.0);
+          float softEdge = pow(ndv, 1.85);
+          float alpha = vOpacity * softEdge;
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
+    });
+    this.smokeMesh = new THREE.InstancedMesh(this.smokeSphereGeo, this.smokeMat, MAX_SMOKE_PUFFS);
+    this.smokeMesh.name = 'chimney-smoke-instanced';
+    this.smokeMesh.count = 0;
+    this.smokeMesh.visible = false;
+    this.smokeMesh.frustumCulled = false;
+    this.smokeMesh.renderOrder = 5;
+    this.smokeRoot.add(this.smokeMesh);
   }
 
   private updateNightLightPositions(openWater: readonly number[]): void {
@@ -799,27 +890,15 @@ export class JiangnanEngine {
   }
 
   /**
-   * Rebuilds rising chimney smoke wisps anchored to active chimney rooftops (Day Rain mode).
+   * Rebuilds rising chimney smoke wisps anchored to active chimney rooftops (single InstancedMesh).
    */
   private rebuildSmokePuffs(chimneys: ChimneySpot[]): void {
-    while (this.smokeRoot.children.length > 0) {
-      this.smokeRoot.remove(this.smokeRoot.children[0]);
-    }
-    for (const p of this.smokePuffs) {
-      p.mat.dispose();
-    }
     this.smokePuffs = [];
-
     for (const ch of chimneys) {
       for (let k = 0; k < SMOKE_PUFFS_PER_CHIMNEY; k++) {
-        const mat = this.materials.smokeWisp.clone();
-        const mesh = new THREE.Mesh(this.smokeSphereGeo, mat);
-        mesh.position.set(ch.x, ch.y, ch.z);
-        this.smokeRoot.add(mesh);
+        if (this.smokePuffs.length >= MAX_SMOKE_PUFFS) break;
         const life = 2.4 + (k % 3) * 0.45;
         this.smokePuffs.push({
-          mesh,
-          mat,
           origin: new THREE.Vector3(ch.x, ch.y, ch.z),
           age: (k / SMOKE_PUFFS_PER_CHIMNEY) * life,
           life,
@@ -827,7 +906,10 @@ export class JiangnanEngine {
           driftZ: -0.08 + (k % 3) * 0.05,
         });
       }
+      if (this.smokePuffs.length >= MAX_SMOKE_PUFFS) break;
     }
+    this.smokeMesh.count = this.smokePuffs.length;
+    this.smokeMesh.visible = this.smokePuffs.length > 0 && this.imageryFlags.smoke;
   }
 
   private inV2Bounds(quadId: number, y: number): boolean {
@@ -885,6 +967,7 @@ export class JiangnanEngine {
       undefined,
       undefined,
       getInfiniteGridChunkKeys(this.quadGrid),
+      this.environmentSettings.timeOfDay,
     );
   }
 
@@ -941,6 +1024,14 @@ export class JiangnanEngine {
   }
 
   private spawnPlacementPulse(quad: QuadCell, yLayer: number): void {
+    // S6 快速连点防堆积：封顶脉冲数，超限时立即释放最早一条
+    while (this.placementPulses.length >= MAX_ACTIVE_PULSES) {
+      const oldest = this.placementPulses.shift();
+      if (!oldest) break;
+      this.scene.remove(oldest.mesh);
+      oldest.geo.dispose();
+      oldest.mat.dispose();
+    }
     const [y0, y1] = voxelLayerYRange(yLayer);
     const cy = (y0 + y1) * 0.5;
     const geo = this.createQuadPrismProxyGeo(quad, yLayer);
@@ -979,6 +1070,14 @@ export class JiangnanEngine {
     if (mode === 2 && existing && existing.mode === 1 && this.elapsedTime - existing.birthTime < 0.28) {
       return;
     }
+    // S6 快速连点防堆积：封顶活跃逐块动画数，超限时淘汰最早条目
+    if (!existing) {
+      while (this.cellAnims.size >= MAX_ACTIVE_CELL_ANIMS) {
+        const oldestKey = this.cellAnims.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.cellAnims.delete(oldestKey);
+      }
+    }
     const [y0] = voxelLayerYRange(y);
     this.cellAnims.set(key, {
       birthTime: this.elapsedTime,
@@ -1002,240 +1101,429 @@ export class JiangnanEngine {
     }
   }
 
-  private spawnRipple(wx: number, wz: number, maxScale = 2.8, duration = 0.6): void {
-    const r = this.ripples[this.rippleCursor];
-    this.rippleCursor = (this.rippleCursor + 1) % RIPPLE_POOL_SIZE;
-    r.active = true;
-    r.age = 0;
-    r.duration = duration;
-    r.maxScale = maxScale;
-    r.mat.color.set('#2B4243');
-    r.mesh.position.set(wx, 0.024, wz);
-    r.mesh.scale.setScalar(0.35);
-    r.mat.opacity = 0.65;
-    r.mesh.visible = true;
+  private spawnRipple(wx: number, wz: number, maxScale = 2.8, _duration = 0.6): void {
+    if (!this.imageryFlags.ripples) return;
+    const strength = THREE.MathUtils.clamp(maxScale / 4.2, 0.25, 1.35);
+    this.silkWater.impact(wx, wz, this.elapsedTime, strength);
   }
 
   private spawnWaterImpact(wx: number, wz: number, strength = 1): void {
+    if (!this.imageryFlags.ripples) return;
     this.silkWater.impact(wx, wz, this.elapsedTime, strength);
-    this.spawnRipple(wx, wz, 6.2 * strength, 1.25);
   }
 
-  private rebuildSparrowPerches(skeleton: Skeleton): void {
-    this.sparrowPerches = [];
-    for (const roof of skeleton.roofs) {
-      if (roof.pClass === 'P4') continue;
-      const eaves = roof.edges?.filter((edge) => edge.kind === 'eave') ?? [];
-      for (let edgeIndex = 0; edgeIndex < eaves.length; edgeIndex++) {
-        const edge = eaves[edgeIndex];
-        const dx = edge.b.x - edge.a.x;
-        const dz = edge.b.z - edge.a.z;
-        if (Math.hypot(dx, dz) < 0.36) continue;
-        for (const [slot, t] of [0.32, 0.68].entries()) {
-          const x = edge.a.x + dx * t;
-          const z = edge.a.z + dz * t;
-          this.sparrowPerches.push({
-            key: `${roof.id}:${edgeIndex}:${slot}`,
-            roofId: roof.id,
-            position: new THREE.Vector3(x, roofWorldYAt(roof, x, z) + 0.015, z),
-            heading: Math.atan2(dx, dz),
-          });
-        }
+  private getPerchPoolForBird(bird: BirdAgent): WildlifePerch[] {
+    if (bird.species === 'egret') {
+      return this.wildlifePlan.egretPerches.length > 0
+        ? this.wildlifePlan.egretPerches
+        : this.wildlifePlan.sparrowPerches;
+    }
+    return this.wildlifePlan.sparrowPerches;
+  }
+
+  private rebuildWildlife(skeleton: Skeleton, lifeProps: readonly LifeProp[], seedInitialPerches: boolean): void {
+    this.wildlifeHasIsland = skeleton.plinths.length > 0 || skeleton.roofs.length > 0;
+    this.wildlifePlan = evaluateWildlifePlan(skeleton, lifeProps, this.islandSeed);
+
+    // 校验现有已停歇的麻雀与白鹭：若原停歇点仍存在则平滑衔接，否则惊飞起飞
+    for (const bird of this.birds) {
+      if (!bird.perch) continue;
+      const pool = this.getPerchPoolForBird(bird);
+      const updated = pool.find((p) => p.key === bird.perch?.key);
+      if (updated) {
+        bird.perch = updated;
+      } else {
+        this.beginBirdTakeoff(bird);
       }
     }
 
-    for (const sparrow of this.sparrows) {
-      if (!sparrow.perch) continue;
-      const updated = this.sparrowPerches.find((perch) => perch.key === sparrow.perch?.key);
-      if (updated) sparrow.perch = updated;
-      else this.beginSparrowTakeoff(sparrow);
+    // 首次载入岛屿时，先让部分麻雀栖于屋脊、部分白鹭立于栏畔，其余于空中轻盘，开屏即见静动相宜
+    if (seedInitialPerches && this.wildlifeHasIsland) {
+      let seededSparrows = 0;
+      let seededEgrets = 0;
+      for (const bird of this.birds) {
+        const wantSeed =
+          (bird.species === 'sparrow' && seededSparrows < 2) ||
+          (bird.species === 'egret' && seededEgrets < 2);
+        if (!wantSeed) continue;
+        const pool = this.getPerchPoolForBird(bird);
+        if (pool.length === 0) continue;
+        // 麻雀优先选屋脊，白鹭优先选栏杆
+        const preferred = pool.filter((p) =>
+          bird.species === 'sparrow' ? p.surface === 'roof_ridge' : p.surface === 'railing',
+        );
+        const searchList = preferred.length > 0 ? preferred : pool;
+        const picked = this.findFreePerchFromList(bird, searchList, bird.index * 3);
+        if (!picked) continue;
+        bird.perch = picked;
+        bird.state = 'perched';
+        bird.stateTime = 0;
+        bird.stateDuration = 5.5 + this.rand() * 6.5;
+        bird.position.set(picked.pos.x, picked.supportY, picked.pos.z);
+        bird.rotation.set(0, picked.heading, 0);
+        if (bird.species === 'sparrow') seededSparrows++;
+        else seededEgrets++;
+      }
     }
   }
 
-  private chooseSparrowPerch(sparrow: Sparrow): SparrowPerch | null {
-    if (this.sparrowPerches.length === 0) return null;
-    const start = Math.floor(this.rand() * this.sparrowPerches.length);
-    for (let offset = 0; offset < this.sparrowPerches.length; offset++) {
-      const perch = this.sparrowPerches[(start + offset) % this.sparrowPerches.length];
-      const occupied = this.sparrows.some((other) =>
-        other !== sparrow &&
-        other.perch !== null &&
-        other.perch.position.distanceToSquared(perch.position) < 0.55 * 0.55,
+  private findFreePerchFromList(
+    bird: BirdAgent,
+    pool: readonly WildlifePerch[],
+    startOffset: number,
+  ): WildlifePerch | null {
+    if (pool.length === 0) return null;
+    const minSepSq = bird.species === 'egret' ? 0.65 * 0.65 : 0.55 * 0.55;
+    for (let offset = 0; offset < pool.length; offset++) {
+      const perch = pool[(startOffset + offset) % pool.length];
+      const occupied = this.birds.some(
+        (other) =>
+          other !== bird &&
+          other.perch !== null &&
+          (other.perch.pos.x - perch.pos.x) ** 2 +
+            (other.perch.pos.y - perch.pos.y) ** 2 +
+            (other.perch.pos.z - perch.pos.z) ** 2 <
+            minSepSq,
       );
       if (!occupied) return perch;
     }
     return null;
   }
 
-  private beginSparrowLanding(sparrow: Sparrow, perch: SparrowPerch): void {
-    sparrow.state = 'landing';
-    sparrow.stateTime = 0;
-    sparrow.stateDuration = 0.72 + this.rand() * 0.42;
-    sparrow.transitionStart.copy(sparrow.group.position);
-    sparrow.transitionEnd.copy(perch.position);
-    sparrow.transitionEnd.y += 0.085;
-
-    const angle = this.elapsedTime * sparrow.speed + sparrow.phase;
-    const vx = -Math.sin(angle) * sparrow.radiusX;
-    const vz = Math.cos(angle) * sparrow.radiusZ;
-    const speed = Math.hypot(vx, vz) || 1;
-    sparrow.transitionControlA
-      .copy(sparrow.transitionStart)
-      .add(new THREE.Vector3((vx / speed) * 0.42, 0.28, (vz / speed) * 0.42));
-    sparrow.transitionControlB
-      .copy(sparrow.transitionEnd)
-      .add(new THREE.Vector3((-vx / speed) * 0.16, 0.16, (-vz / speed) * 0.16));
-    sparrow.perch = perch;
+  private chooseBirdPerch(bird: BirdAgent): WildlifePerch | null {
+    const pool = this.getPerchPoolForBird(bird);
+    if (pool.length === 0) return null;
+    const start = Math.floor(this.rand() * pool.length);
+    return this.findFreePerchFromList(bird, pool, start);
   }
 
-  private beginSparrowTakeoff(sparrow: Sparrow): void {
-    if (sparrow.state === 'flying' || sparrow.state === 'takeoff') return;
-    sparrow.state = 'takeoff';
-    sparrow.stateTime = 0;
-    sparrow.stateDuration = 0.58 + this.rand() * 0.34;
-    sparrow.transitionStart.copy(sparrow.group.position);
-    this.getSparrowOrbitTarget(sparrow, sparrow.transitionEnd);
-    sparrow.transitionEnd.y += 0.16;
+  private beginBirdLanding(bird: BirdAgent, perch: WildlifePerch): void {
+    bird.state = 'landing';
+    bird.stateTime = 0;
+    bird.stateDuration = (bird.species === 'egret' ? 1.05 : 0.72) + this.rand() * 0.42;
+    bird.transitionStart.copy(bird.position);
+    bird.transitionEnd.set(perch.pos.x, perch.supportY, perch.pos.z);
 
-    const heading = sparrow.perch?.heading ?? sparrow.group.rotation.y;
+    const angle = this.elapsedTime * bird.speed + bird.phase;
+    const vx = -Math.sin(angle) * bird.radiusX;
+    const vz = Math.cos(angle) * bird.radiusZ;
+    const speed = Math.hypot(vx, vz) || 1;
+    bird.transitionControlA
+      .copy(bird.transitionStart)
+      .add(new THREE.Vector3((vx / speed) * 0.48, 0.32, (vz / speed) * 0.48));
+    bird.transitionControlB
+      .copy(bird.transitionEnd)
+      .add(new THREE.Vector3((-vx / speed) * 0.18, 0.24, (-vz / speed) * 0.18));
+    bird.perch = perch;
+  }
+
+  private beginBirdTakeoff(bird: BirdAgent, startled = false): void {
+    if (bird.state === 'flying' || bird.state === 'takeoff') return;
+    bird.state = 'takeoff';
+    bird.stateTime = 0;
+    bird.stateDuration = (startled ? 0.52 : 0.68) + this.rand() * 0.34;
+    bird.transitionStart.copy(bird.position);
+    this.getBirdOrbitTarget(bird, bird.transitionEnd);
+    bird.transitionEnd.y += bird.species === 'egret' ? 0.36 : 0.18;
+
+    const heading = bird.perch?.heading ?? bird.rotation.y;
     const direction = this.rand() < 0.5 ? 1 : -1;
     const dx = Math.sin(heading) * direction;
     const dz = Math.cos(heading) * direction;
-    sparrow.transitionControlA
-      .copy(sparrow.transitionStart)
-      .add(new THREE.Vector3(dx * 0.18, 0.34, dz * 0.18));
-    sparrow.transitionControlB
-      .copy(sparrow.transitionEnd)
-      .add(new THREE.Vector3(-dx * 0.24, 0.22, -dz * 0.24));
-    sparrow.perch = null;
+    bird.transitionControlA
+      .copy(bird.transitionStart)
+      .add(new THREE.Vector3(dx * 0.24, startled ? 0.52 : 0.36, dz * 0.24));
+    bird.transitionControlB
+      .copy(bird.transitionEnd)
+      .add(new THREE.Vector3(-dx * 0.28, 0.26, -dz * 0.28));
+    bird.perch = null;
   }
 
-  private disturbSparrowsNearEdit(quadId: number, y: number): void {
+  private disturbSparrowsNearEdit(quadId: number, y: number): number {
     const quad = this.quadGrid.quads[quadId];
-    if (!quad) return;
+    if (!quad) return 0;
     const [floorY, roofY] = voxelLayerYRange(y);
     const editY = (floorY + roofY) * 0.5;
-    for (const sparrow of this.sparrows) {
-      if (!sparrow.perch || (sparrow.state !== 'perched' && sparrow.state !== 'landing')) continue;
-      const dx = sparrow.perch.position.x - quad.center.x;
-      const dz = sparrow.perch.position.z - quad.center.z;
-      if (
-        Math.hypot(dx, dz) <= 1.8 &&
-        Math.abs(sparrow.perch.position.y - editY) <= 2.4
-      ) {
-        this.beginSparrowTakeoff(sparrow);
+    let startledBird: BirdAgent | null = null;
+    let startledCount = 0;
+    let nearestBackup: { bird: BirdAgent; dist: number } | null = null;
+    for (const bird of this.birds) {
+      if (!bird.perch || (bird.state !== 'perched' && bird.state !== 'landing')) continue;
+      const dx = bird.perch.pos.x - quad.center.x;
+      const dz = bird.perch.pos.z - quad.center.z;
+      const dist = Math.hypot(dx, dz);
+      const radius = bird.species === 'egret' ? 4.2 : 3.6;
+      if (dist <= radius && Math.abs(bird.perch.pos.y - editY) <= 3.4) {
+        if (!startledBird) startledBird = bird;
+        this.beginBirdTakeoff(bird, true);
+        startledCount++;
+      } else if (dist <= 5.8 && (!nearestBackup || dist < nearestBackup.dist)) {
+        nearestBackup = { bird, dist };
       }
+    }
+    // S6：若更近范围内无停歇鸟，但 5.8 格内有邻近栖息鸟，则轻惊最近一只（不惊动全岛）
+    if (startledCount === 0 && nearestBackup) {
+      startledBird = nearestBackup.bird;
+      this.beginBirdTakeoff(nearestBackup.bird, true);
+      startledCount = 1;
+    }
+    if (startledBird) {
+      this.audio.playBirdFlutter(
+        this.computeSpatialAt(
+          startledBird.position.x,
+          startledBird.position.y,
+          startledBird.position.z,
+        ),
+        startledBird.species === 'egret',
+      );
+    }
+    return startledCount;
+  }
+
+  /** S6：同步 4 槽邻窗轻亮 uniform 到 GPU（零每帧分配） */
+  private syncWindowFlashUniforms(): void {
+    const samples = this.placementChain.sampleWindowFlashUniforms(this.elapsedTime);
+    const arr = miniatureDetailUniforms.uWindowFlash.value;
+    for (let i = 0; i < arr.length; i++) {
+      const s = samples[i];
+      if (s) arr[i].set(s.x, s.y, s.z, s.intensity);
+      else arr[i].set(0, -999, 0, 0);
     }
   }
 
-  private getSparrowOrbitTarget(sparrow: Sparrow, target: THREE.Vector3): void {
+  private getBirdOrbitTarget(bird: BirdAgent, target: THREE.Vector3): void {
     const radius = this.islandBounds.radiusXZ;
-    sparrow.radiusX = Math.max(2.4, radius * 0.76) + sparrow.index * 0.18;
-    sparrow.radiusZ = Math.max(2.2, radius * 0.72) + sparrow.index * 0.16;
-    sparrow.baseY = Math.max(3.2, Math.min(this.islandBounds.maxY + 0.9, 6.0)) +
-      (sparrow.index % 2) * 0.2;
-    const angle = this.elapsedTime * sparrow.speed + sparrow.phase;
+    const isEgret = bird.species === 'egret';
+    bird.radiusX = Math.max(isEgret ? 3.2 : 2.4, radius * (isEgret ? 0.96 : 0.78)) + bird.index * 0.26;
+    bird.radiusZ = Math.max(isEgret ? 2.9 : 2.2, radius * (isEgret ? 0.92 : 0.74)) + bird.index * 0.22;
+    bird.baseY =
+      Math.max(isEgret ? 3.5 : 3.0, Math.min(this.islandBounds.maxY + (isEgret ? 1.25 : 0.85), 6.2)) +
+      (bird.index % 2) * 0.24;
+    const angle = this.elapsedTime * bird.speed + bird.phase;
     target.set(
-      this.islandBounds.centerX + Math.cos(angle) * sparrow.radiusX +
-        Math.sin(angle * 1.7 + sparrow.phase) * 0.13,
-      sparrow.baseY + Math.sin(angle * 2.1 + sparrow.phase) * 0.18,
-      this.islandBounds.centerZ + Math.sin(angle) * sparrow.radiusZ +
-        Math.cos(angle * 1.4 + sparrow.phase) * 0.12,
+      this.islandBounds.centerX +
+        Math.cos(angle) * bird.radiusX +
+        Math.sin(angle * 1.6 + bird.phase) * 0.16,
+      bird.baseY + Math.sin(angle * 2.0 + bird.phase) * (isEgret ? 0.24 : 0.16),
+      this.islandBounds.centerZ +
+        Math.sin(angle) * bird.radiusZ +
+        Math.cos(angle * 1.4 + bird.phase) * 0.14,
     );
   }
 
-  private sampleSparrowTransition(sparrow: Sparrow, progress: number): void {
-    const p0 = sparrow.transitionStart;
-    const p1 = sparrow.transitionControlA;
-    const p2 = sparrow.transitionControlB;
-    const p3 = sparrow.transitionEnd;
+  private sampleBirdTransition(bird: BirdAgent, progress: number): void {
+    const p0 = bird.transitionStart;
+    const p1 = bird.transitionControlA;
+    const p2 = bird.transitionControlB;
+    const p3 = bird.transitionEnd;
     const u = 1 - progress;
-    sparrow.group.position.set(
-      u * u * u * p0.x + 3 * u * u * progress * p1.x +
-        3 * u * progress * progress * p2.x + progress * progress * progress * p3.x,
-      u * u * u * p0.y + 3 * u * u * progress * p1.y +
-        3 * u * progress * progress * p2.y + progress * progress * progress * p3.y,
-      u * u * u * p0.z + 3 * u * u * progress * p1.z +
-        3 * u * progress * progress * p2.z + progress * progress * progress * p3.z,
+    bird.position.set(
+      u * u * u * p0.x +
+        3 * u * u * progress * p1.x +
+        3 * u * progress * progress * p2.x +
+        progress * progress * progress * p3.x,
+      u * u * u * p0.y +
+        3 * u * u * progress * p1.y +
+        3 * u * progress * progress * p2.y +
+        progress * progress * progress * p3.y,
+      u * u * u * p0.z +
+        3 * u * u * progress * p1.z +
+        3 * u * progress * progress * p2.z +
+        progress * progress * progress * p3.z,
     );
-    sparrow.orbitTarget.set(
-      3 * u * u * (p1.x - p0.x) + 6 * u * progress * (p2.x - p1.x) +
+    bird.orbitTarget.set(
+      3 * u * u * (p1.x - p0.x) +
+        6 * u * progress * (p2.x - p1.x) +
         3 * progress * progress * (p3.x - p2.x),
-      3 * u * u * (p1.y - p0.y) + 6 * u * progress * (p2.y - p1.y) +
+      3 * u * u * (p1.y - p0.y) +
+        6 * u * progress * (p2.y - p1.y) +
         3 * progress * progress * (p3.y - p2.y),
-      3 * u * u * (p1.z - p0.z) + 6 * u * progress * (p2.z - p1.z) +
+      3 * u * u * (p1.z - p0.z) +
+        6 * u * progress * (p2.z - p1.z) +
         3 * progress * progress * (p3.z - p2.z),
     );
-    const velocity = sparrow.orbitTarget;
-    sparrow.group.rotation.y = Math.atan2(velocity.x, velocity.z);
-    sparrow.group.rotation.x = -Math.atan2(
-      velocity.y,
-      Math.hypot(velocity.x, velocity.z),
-    );
-    sparrow.group.rotation.z = Math.sin(progress * Math.PI) * 0.12;
+    const velocity = bird.orbitTarget;
+    bird.rotation.y = Math.atan2(velocity.x, velocity.z);
+    bird.rotation.x = -Math.atan2(velocity.y, Math.hypot(velocity.x, velocity.z));
+    bird.rotation.z = Math.sin(progress * Math.PI) * 0.12;
   }
 
   private updateSparrows(dt: number): void {
-    for (const sparrow of this.sparrows) {
-      sparrow.stateTime += dt;
-      this.getSparrowOrbitTarget(sparrow, sparrow.orbitTarget);
+    this.livingWorld.setAtmosphere(this.nightFactor, this.sunDir, this.keyLight.color);
 
-      if (sparrow.state === 'flying' && sparrow.stateTime >= sparrow.stateDuration) {
-        const perch = this.chooseSparrowPerch(sparrow);
-        if (perch) this.beginSparrowLanding(sparrow, perch);
-        else {
-          sparrow.stateTime = 0;
-          sparrow.stateDuration = 2.5 + this.rand() * 4.5;
+    if (!this.wildlifeHasIsland) {
+      for (let i = 0; i < MAX_LIVING_INSTANCES; i++) {
+        this.livingWorld.hideInstance(i);
+      }
+      this.livingWorld.commit();
+      return;
+    }
+
+    // 1) 麻雀（0..3）与 白鹭（4..6）：停歇屋脊/栏畔、邻近惊飞盘旋、数秒后归巢停歇
+    for (let i = 0; i < this.birds.length; i++) {
+      const bird = this.birds[i];
+      const isEgret = bird.species === 'egret';
+      bird.stateTime += dt;
+      this.getBirdOrbitTarget(bird, bird.orbitTarget);
+
+      if (bird.state === 'flying' && bird.stateTime >= bird.stateDuration) {
+        const perch = this.chooseBirdPerch(bird);
+        if (perch) {
+          this.beginBirdLanding(bird, perch);
+        } else {
+          bird.stateTime = 0;
+          bird.stateDuration = 3.0 + this.rand() * 4.5;
         }
       }
 
       let flapStrength = 1;
-      if (sparrow.state === 'flying') {
-        const angle = this.elapsedTime * sparrow.speed + sparrow.phase;
-        sparrow.group.position.copy(sparrow.orbitTarget);
-        const vx = -Math.sin(angle) * sparrow.radiusX;
-        const vz = Math.cos(angle) * sparrow.radiusZ;
-        sparrow.group.rotation.y = Math.atan2(vx, vz);
-        sparrow.group.rotation.x = Math.sin(angle * 2 + sparrow.phase) * 0.05;
-        sparrow.group.rotation.z = Math.sin(angle + sparrow.phase) * 0.12;
-      } else if (sparrow.state === 'landing') {
-        const progress = Math.min(1, sparrow.stateTime / sparrow.stateDuration);
+      let airborne = 1;
+      if (bird.state === 'flying') {
+        const angle = this.elapsedTime * bird.speed + bird.phase;
+        bird.position.copy(bird.orbitTarget);
+        const vx = -Math.sin(angle) * bird.radiusX;
+        const vz = Math.cos(angle) * bird.radiusZ;
+        bird.rotation.y = Math.atan2(vx, vz);
+        bird.rotation.x = Math.sin(angle * 2 + bird.phase) * 0.05;
+        bird.rotation.z = Math.sin(angle + bird.phase) * (isEgret ? 0.09 : 0.12);
+      } else if (bird.state === 'landing') {
+        const progress = Math.min(1, bird.stateTime / Math.max(0.05, bird.stateDuration));
         const eased = progress * progress * (3 - 2 * progress);
-        this.sampleSparrowTransition(sparrow, eased);
-        flapStrength = 0.3 + (1 - progress) * 0.7;
+        this.sampleBirdTransition(bird, eased);
+        flapStrength = 0.25 + (1 - progress) * 0.75;
+        airborne = 1 - eased;
         if (progress >= 1) {
-          sparrow.state = 'perched';
-          sparrow.stateTime = 0;
-          sparrow.stateDuration = 3.2 + this.rand() * 7.5;
-          sparrow.group.rotation.set(0, sparrow.perch?.heading ?? 0, 0);
+          bird.state = 'perched';
+          bird.stateTime = 0;
+          bird.stateDuration = 4.2 + this.rand() * 7.2;
+          bird.rotation.set(0, bird.perch?.heading ?? 0, 0);
         }
-      } else if (sparrow.state === 'perched' && sparrow.perch) {
-        sparrow.group.position.copy(sparrow.perch.position);
-        sparrow.group.position.y += 0.085 + Math.sin(this.elapsedTime * 2.4 + sparrow.phase) * 0.004;
-        sparrow.group.rotation.set(
-          Math.sin(this.elapsedTime * 1.7 + sparrow.phase) * 0.025,
-          sparrow.perch.heading,
+      } else if (bird.state === 'perched' && bird.perch) {
+        bird.position.set(bird.perch.pos.x, bird.perch.supportY, bird.perch.pos.z);
+        bird.rotation.set(
+          Math.sin(this.elapsedTime * (isEgret ? 1.15 : 2.1) + bird.phase) * (isEgret ? 0.018 : 0.03),
+          bird.perch.heading + Math.sin(this.elapsedTime * 0.75 + bird.phase) * (isEgret ? 0.08 : 0.12),
           0,
         );
-        sparrow.wingL.rotation.z = 0.92;
-        sparrow.wingR.rotation.z = -0.92;
-        if (sparrow.stateTime >= sparrow.stateDuration) this.beginSparrowTakeoff(sparrow);
-      } else if (sparrow.state === 'takeoff') {
-        const progress = Math.min(1, sparrow.stateTime / sparrow.stateDuration);
-        this.sampleSparrowTransition(sparrow, progress * progress * (3 - 2 * progress));
+        bird.flapAngle = isEgret ? 1.18 : 1.05;
+        airborne = 0;
+        if (bird.stateTime >= bird.stateDuration) {
+          this.beginBirdTakeoff(bird, false);
+        }
+      } else if (bird.state === 'takeoff') {
+        const progress = Math.min(1, bird.stateTime / Math.max(0.05, bird.stateDuration));
+        const eased = progress * progress * (3 - 2 * progress);
+        this.sampleBirdTransition(bird, eased);
+        airborne = eased;
         if (progress >= 1) {
-          sparrow.state = 'flying';
-          sparrow.stateTime = 0;
-          sparrow.stateDuration = 6.5 + this.rand() * 9.5;
+          bird.state = 'flying';
+          bird.stateTime = 0;
+          bird.stateDuration = 4.2 + this.rand() * 4.8;
         }
       }
 
-      if (sparrow.state !== 'perched') {
-        const flap = Math.sin(this.elapsedTime * 16.5 + sparrow.phase) * 0.48 * flapStrength;
-        sparrow.wingL.rotation.z = flap;
-        sparrow.wingR.rotation.z = -flap;
+      if (bird.state !== 'perched') {
+        const flapFreq = isEgret ? 7.2 : 16.5;
+        const flapAmp = isEgret ? 0.44 : 0.52;
+        bird.flapAngle = Math.sin(this.elapsedTime * flapFreq + bird.phase) * flapAmp * flapStrength;
+      }
+
+      this.livingWorld.setInstance(
+        bird.slotIndex,
+        isEgret ? LIVING_SPECIES.EGRET : LIVING_SPECIES.SPARROW,
+        bird.position,
+        bird.rotation,
+        isEgret ? 1.08 : 1.38,
+        bird.flapAngle,
+        airborne,
+        _livingTintDefault,
+      );
+    }
+
+    // 2) 屋顶晒太阳猫（7..8）：蜷卧向阳屋脊，微呼吸 + 尾尖轻摇
+    const catBaseSlot = SPARROW_COUNT + EGRET_COUNT;
+    for (let i = 0; i < WILDLIFE_CAPS.roofCats; i++) {
+      const cat = this.wildlifePlan.roofCats[i];
+      const slot = catBaseSlot + i;
+      if (!cat) {
+        this.livingWorld.hideInstance(slot);
+        continue;
+      }
+      _livingPos.set(cat.pos.x, cat.supportY, cat.pos.z);
+      _livingRot.set(0, cat.heading, 0);
+      this.livingWorld.setInstance(
+        slot,
+        LIVING_SPECIES.ROOF_CAT,
+        _livingPos,
+        _livingRot,
+        cat.scale,
+        this.elapsedTime * 1.45 + cat.phase,
+        this.elapsedTime * 1.9 + cat.phase,
+        cat.variant === 1 ? _livingTintCatAlt : _livingTintDefault,
+      );
+    }
+
+    // 3) 慢漂乌篷船（9..10）：沿安全水道环线缓滑、摇橹与轻水痕涟漪
+    const boatBaseSlot = catBaseSlot + WILDLIFE_CAPS.roofCats;
+    for (let i = 0; i < WILDLIFE_CAPS.driftingBoats; i++) {
+      const route = this.wildlifePlan.driftingBoats[i];
+      const slot = boatBaseSlot + i;
+      if (!route) {
+        this.livingWorld.hideInstance(slot);
+        continue;
+      }
+      const pose = sampleBoatRoute(route, this.elapsedTime);
+      _livingPos.set(pose.pos.x, pose.bobY, pose.pos.z);
+      _livingRot.set(0, pose.heading, pose.roll);
+      this.livingWorld.setInstance(
+        slot,
+        LIVING_SPECIES.DRIFTING_BOAT,
+        _livingPos,
+        _livingRot,
+        route.scale,
+        pose.oarPhase,
+        0,
+        route.variant === 1 ? _livingTintBoatAlt : _livingTintDefault,
+      );
+
+      // 每 ~2.2 秒在船尾轻漾一圈细水痕涟漪（复用 silkWater，0 额外 DC）
+      if (dt > 0 && this.imageryFlags.ripples) {
+        this.boatWakeTimers[i] = (this.boatWakeTimers[i] ?? 0) + dt;
+        if (this.boatWakeTimers[i] >= 2.2) {
+          this.boatWakeTimers[i] -= 2.2;
+          const sternX = pose.pos.x - Math.sin(pose.heading) * 0.48 * route.scale;
+          const sternZ = pose.pos.z - Math.cos(pose.heading) * 0.48 * route.scale;
+          this.spawnRipple(sternX, sternZ, 1.25);
+        }
       }
     }
+
+    // 4) 撑油纸伞行人（11..12）：连通空台基临水步道/近桥青石巷缓步往返
+    const walkerBaseSlot = boatBaseSlot + WILDLIFE_CAPS.driftingBoats;
+    for (let i = 0; i < WILDLIFE_CAPS.umbrellaWalkers; i++) {
+      const path = this.wildlifePlan.umbrellaWalkers[i];
+      const slot = walkerBaseSlot + i;
+      // 深夜行人归家（仅保留 1 位夜行或更安静，暮晨午全显）
+      if (!path || (this.nightFactor > 0.72 && i > 0)) {
+        this.livingWorld.hideInstance(slot);
+        continue;
+      }
+      const pose = sampleWalkerPath(path, this.elapsedTime);
+      _livingPos.set(pose.pos.x, pose.pos.y, pose.pos.z);
+      _livingRot.set(0, pose.heading, 0);
+      this.livingWorld.setInstance(
+        slot,
+        LIVING_SPECIES.UMBRELLA_WALKER,
+        _livingPos,
+        _livingRot,
+        path.scale,
+        pose.stridePhase,
+        pose.walking,
+        path.variant === 1 ? _livingTintWalkerAlt : _livingTintDefault,
+      );
+    }
+
+    this.livingWorld.commit();
   }
 
   private extractWondersFromSkeleton(skeleton: Skeleton): Set<WonderId> {
@@ -1258,7 +1546,10 @@ export class JiangnanEngine {
   /**
    * 由当前 SkeletonSession 的最新骨架重建素模外观、倒影镜像、射线拾取代理与氛围挂点。
    */
-  private rebuildWorldFromSkeleton(announceNewWonders: boolean): void {
+  private rebuildWorldFromSkeleton(
+    announceNewWonders: boolean,
+    placementContext?: { quadId: number; y: number; startledBirdsCount: number },
+  ): void {
     const skeleton = this.skeletonSession.getSkeleton();
 
     // 1. 清理上一帧的素模外观与拾取代理
@@ -1278,12 +1569,39 @@ export class JiangnanEngine {
     for (const g of this.proxyDisposables) g.dispose();
     this.proxyDisposables = [];
 
-    // 2. 构建新版 v2 素模外观（按材质合并缓冲，携带 B6 逐块落墨/邻居微弹与 B8 确定性生活细节）
+    // 2. 构建新版 v2 素模外观（全岛建筑合批至 FrontSide + DoubleSide + Shore 三批次）
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
-    this.rebuildSparrowPerches(skeleton);
+    const prevLifeProps = this.lastLifeProps;
+    const lifeProps = evaluateLifeProps(skeleton, this.islandSeed);
+    this.lastLifeProps = lifeProps;
+
+    // S6 落块反馈链：记录新落块触发的邻窗轻亮与 +0.50s 延迟萌发生活小物
+    if (placementContext) {
+      const placedQuad = this.quadGrid.quads[placementContext.quadId];
+      if (placedQuad) {
+        const [y0, y1] = voxelLayerYRange(placementContext.y);
+        this.placementChain.recordPlacement({
+          now: this.elapsedTime,
+          placedCenter: { x: placedQuad.center.x, y: (y0 + y1) * 0.5, z: placedQuad.center.z },
+          placedQuadId: placementContext.quadId,
+          skeleton,
+          prevProps: prevLifeProps,
+          nextProps: lifeProps,
+          startledBirdsCount: placementContext.startledBirdsCount,
+        });
+        this.syncWindowFlashUniforms();
+      }
+    }
+
+    const hasPerchedBirds = this.birds.some((b) => b.perch !== null);
+    this.rebuildWildlife(skeleton, lifeProps, !hasPerchedBirds);
     this.pruneCellAnims();
     this.updateNightLightPositions(skeleton.openWater);
-    this.miniatureLook = buildMiniatureLook(skeleton, this.quadGrid, this.cellAnims, this.islandSeed);
+    this.miniatureLook = buildMiniatureLook(skeleton, this.quadGrid, this.cellAnims, this.islandSeed, {
+      batched: true,
+      lifeProps,
+      propSprouts: this.placementChain.getActivePropSproutMap(this.elapsedTime),
+    });
     this.worldGroup.add(this.miniatureLook.group);
 
     // 3. 为每个体素保留透明点击代理网格供精准射线拾取（支持 y = 0..6）
@@ -1297,18 +1615,12 @@ export class JiangnanEngine {
       this.proxyGroup.add(proxy);
     }
 
-    // 4. 构建水下平面倒影镜像
-    const mirrorClone = this.miniatureLook.group.clone(true);
-    mirrorClone.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.castShadow = false;
-        obj.receiveShadow = false;
-        obj.renderOrder = 1;
-      }
-    });
-    this.reflectionGroup.add(mirrorClone);
+    // 4. 构建单批次水下平面倒影镜像（1 Draw Call）
+    if (this.miniatureLook.reflectionMesh) {
+      this.reflectionGroup.add(this.miniatureLook.reflectionMesh);
+    }
 
-    // 5. 从骨架挂点重建烟囱炊烟（R19）
+    // 5. 从骨架挂点重建烟囱炊烟（R19：严格绑定有烟囱的屋顶，自砖烟囱瓦帽口袅袅升起）
     const chimneys: ChimneySpot[] = [];
     for (let i = 0; i < skeleton.anchors.length; i++) {
       const a = skeleton.anchors[i];
@@ -1316,12 +1628,98 @@ export class JiangnanEngine {
         chimneys.push({
           key: `chimney_${i}`,
           x: a.pos.x,
-          y: a.pos.y,
+          y: a.pos.y + 0.21,
           z: a.pos.z,
         });
       }
     }
     this.rebuildSmokePuffs(chimneys);
+
+    // 6. S4 天气意象挂点：从真实骨架檐角/雨链/檐口提取檐下滴水点，从盆梅/庭院树提取落梅点
+    const plinthQuadIds = new Set<number>();
+    for (let i = 0; i < skeleton.plinths.length; i++) {
+      plinthQuadIds.add(skeleton.plinths[i].quadId);
+    }
+    const resolveDripTargetY = (x: number, z: number): number => {
+      const hitQuad = findQuadAtPoint(this.quadGrid, x, z);
+      return hitQuad !== null && plinthQuadIds.has(hitQuad.id) ? PLINTH_HEIGHT : 0;
+    };
+
+    const eaveDripAnchors: EaveDripAnchor[] = [];
+    const eaveDedup = new Set<string>();
+    const pushEaveAnchor = (x: number, y: number, z: number) => {
+      if (eaveDripAnchors.length >= 64) return;
+      const key = `${Math.round(x * 4)}_${Math.round(y * 4)}_${Math.round(z * 4)}`;
+      if (eaveDedup.has(key)) return;
+      eaveDedup.add(key);
+      const targetY = resolveDripTargetY(x, z);
+      if (y - targetY < 0.35) return;
+      eaveDripAnchors.push({ x, y, z, targetY });
+    };
+
+    for (let i = 0; i < skeleton.anchors.length; i++) {
+      const a = skeleton.anchors[i];
+      if (a.kind === 'eave_corner' || a.kind === 'rain_chain') {
+        const pushOut = a.kind === 'eave_corner' ? 0.14 : 0.08;
+        pushEaveAnchor(
+          a.pos.x + a.dir.x * pushOut,
+          a.pos.y - 0.02,
+          a.pos.z + a.dir.z * pushOut,
+        );
+      }
+    }
+    for (let i = 0; i < skeleton.roofs.length; i++) {
+      const roof = skeleton.roofs[i];
+      if (!roof.edges) continue;
+      for (let j = 0; j < roof.edges.length; j++) {
+        const edge = roof.edges[j];
+        if (edge.kind !== 'eave') continue;
+        const mx = (edge.a.x + edge.b.x) * 0.5 + edge.outward.x * 0.16;
+        const my = (edge.a.y + edge.b.y) * 0.5 - 0.03;
+        const mz = (edge.a.z + edge.b.z) * 0.5 + edge.outward.z * 0.16;
+        pushEaveAnchor(mx, my, mz);
+      }
+    }
+    this.rain.setEaveDripAnchors(eaveDripAnchors);
+
+    const floraAnchors: FloraAnchor[] = [];
+    for (let i = 0; i < lifeProps.length; i++) {
+      const p = lifeProps[i];
+      if (p.kind === 'potted_plum' || p.kind === 'courtyard_tree') {
+        floraAnchors.push({
+          x: p.pos.x,
+          y: p.pos.y + (p.kind === 'courtyard_tree' ? 0.95 : 0.45),
+          z: p.pos.z,
+        });
+      }
+    }
+    for (let i = 0; i < skeleton.anchors.length; i++) {
+      const a = skeleton.anchors[i];
+      if (a.kind === 'tree_spot') {
+        floraAnchors.push({
+          x: a.pos.x,
+          y: a.pos.y + 0.9,
+          z: a.pos.z,
+        });
+      }
+    }
+    this.rain.setFloraAnchors(floraAnchors);
+
+    // 6b. S5 空间声景挂点：真实檐口、草木庭院与临街巷口
+    this.soundEaves = eaveDripAnchors.map((a) => ({ x: a.x, y: a.targetY, z: a.z }));
+    this.soundTrees = floraAnchors.map((a) => ({ x: a.x, y: a.y, z: a.z }));
+    const streetAnchors: Vec3Like[] = [];
+    for (let i = 0; i < skeleton.walls.length && streetAnchors.length < 24; i++) {
+      const w = skeleton.walls[i];
+      if (w.facing === 'street' || w.opening === 'shopfront') {
+        streetAnchors.push({
+          x: (w.a.x + w.b.x) * 0.5,
+          y: (w.a.y + w.b.y) * 0.5 + w.height * 0.4,
+          z: (w.a.z + w.b.z) * 0.5,
+        });
+      }
+    }
+    this.soundStreets = streetAnchors;
 
     // 7. 统计奇观解锁并通知 HUD
     const activeWonders = this.extractWondersFromSkeleton(skeleton);
@@ -1342,6 +1740,14 @@ export class JiangnanEngine {
 
   public loadIsland(newGrid: VoxelGrid, animateAll = true): void {
     this.grid = newGrid;
+    for (const bird of this.birds) {
+      bird.perch = null;
+      bird.state = 'flying';
+      bird.stateTime = 0;
+    }
+    this.placementChain.clear();
+    this.lastLifeProps = [];
+    this.syncWindowFlashUniforms();
     const nextRevision = this.skeletonSession ? this.skeletonSession.getSkeleton().revision + 1 : 0;
     this.skeletonSession = new SkeletonSession(
       this.quadGrid,
@@ -1370,9 +1776,12 @@ export class JiangnanEngine {
 
   public clearIsland(): void {
     if (this.grid.size === 0) return;
-    this.audio.playDemolish();
+    this.audio.playDemolish(0, this.computeSpatialAt(this.islandBounds.centerX, 0, this.islandBounds.centerZ));
     this.history.recordClear(this.grid);
     this.grid = new Map();
+    this.placementChain.clear();
+    this.lastLifeProps = [];
+    this.syncWindowFlashUniforms();
     const nextRevision = this.skeletonSession.getSkeleton().revision + 1;
     this.skeletonSession = new SkeletonSession(
       this.quadGrid,
@@ -1450,7 +1859,12 @@ export class JiangnanEngine {
   }
 
   public exportIslandText(): string {
-    return serializeIsland(this.grid, this.islandSeed, getInfiniteGridChunkKeys(this.quadGrid));
+    return serializeIsland(
+      this.grid,
+      this.islandSeed,
+      getInfiniteGridChunkKeys(this.quadGrid),
+      this.environmentSettings.timeOfDay,
+    );
   }
 
   public importIslandText(text: string): boolean {
@@ -1492,11 +1906,18 @@ export class JiangnanEngine {
 
     this.islandSeed = loaded.seed;
     this.quadGrid = nextQuadGrid;
+    this.environmentSettings = applyTimeOfDayDefaults(this.environmentSettings, loaded.timeOfDay);
+    this.updateKeyLightPosition();
+    if (typeof document !== 'undefined') {
+      document.body.dataset.timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay).key;
+    }
+    this.callbacks.onEnvironmentSync?.(this.environmentSettings);
     this.rebuildSubtleWaterGrid();
     this.rebuildWaterPickPlane();
     this.history.clear();
     this.loadIsland(filtered, false);
     this.persistCurrentIsland();
+    this.audio.playUiTap('save');
     return true;
   }
 
@@ -1504,11 +1925,12 @@ export class JiangnanEngine {
     edits: Array<{ op: 'add' | 'remove'; quadId: number; y: number; palette?: PaletteId }>,
   ): void {
     const ops: EditOp[] = [];
+    let lastAddContext: { quadId: number; y: number; startledBirdsCount: number } | undefined;
     for (const e of edits) {
       const key = coordKey(e.quadId, e.y);
       if (e.op === 'add') {
         if (!this.inV2Bounds(e.quadId, e.y)) continue;
-        this.disturbSparrowsNearEdit(e.quadId, e.y);
+        const startled = this.disturbSparrowsNearEdit(e.quadId, e.y);
         const pal: PaletteId = e.palette ?? this.palette;
         const prev = this.grid.get(key);
         const voxel: VoxelData = {
@@ -1529,7 +1951,11 @@ export class JiangnanEngine {
         this.registerCellAnim(e.quadId, e.y, 1);
         this.registerNeighborsAnim(e.quadId, e.y);
         const qAdd = this.quadGrid.quads[e.quadId];
-        if (qAdd && e.y === 0) this.spawnWaterImpact(qAdd.center.x, qAdd.center.z);
+        if (qAdd) {
+          this.audio.playPlace(e.y, this.computeSpatialAt(qAdd.center.x, e.y, qAdd.center.z));
+          if (e.y === 0) this.spawnWaterImpact(qAdd.center.x, qAdd.center.z);
+        }
+        lastAddContext = { quadId: e.quadId, y: e.y, startledBirdsCount: startled };
       } else {
         const prev = this.grid.get(key);
         if (!prev) continue;
@@ -1539,6 +1965,7 @@ export class JiangnanEngine {
         ops.push({ type: 'remove', quadId: e.quadId, y: e.y });
         const qRem = this.quadGrid.quads[e.quadId];
         if (qRem) {
+          this.audio.playDemolish(e.y, this.computeSpatialAt(qRem.center.x, e.y, qRem.center.z));
           this.demolishInk.spawn(qRem, e.y, prev.palette);
           if (e.y === 0) this.spawnWaterImpact(qRem.center.x, qRem.center.z, 0.72);
         }
@@ -1547,7 +1974,7 @@ export class JiangnanEngine {
     }
     if (ops.length > 0) {
       this.skeletonSession.applyEdits(this.grid, ops);
-      this.rebuildWorldFromSkeleton(false);
+      this.rebuildWorldFromSkeleton(false, lastAddContext);
     }
   }
 
@@ -1558,6 +1985,7 @@ export class JiangnanEngine {
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
     const goal = computeResetCameraPose(this.islandBounds, this.camera.fov, this.camera.aspect);
     this.cameraResetAnim.start(this.camera.position, this.controls.target, goal, durationSec);
+    this.audio.playUiTap('reset');
   }
 
   public setPalette(palette: PaletteId): void {
@@ -1582,8 +2010,46 @@ export class JiangnanEngine {
     this.audio.setMusicEnabled(enabled);
   }
 
+  public playUiTap(variant: UiTapVariant = 'default'): void {
+    this.audio.playUiTap(variant);
+  }
+
+  public getAudioDiagnostics(): AudioDiagnostics {
+    return this.audio.getDiagnostics();
+  }
+
+  public getPlacementChainDiagnostics(): PlacementChainDiagnostics {
+    return this.placementChain.getDiagnostics(this.elapsedTime);
+  }
+
+  public getLifeTraceSummary(): LifeTraceSummary {
+    const kinds = Array.from(new Set(this.lastLifeProps.map((p) => p.kind))).sort();
+    const skeleton = this.skeletonSession.getSkeleton();
+    let chimneyCount = 0;
+    for (let i = 0; i < skeleton.anchors.length; i++) {
+      if (skeleton.anchors[i].kind === 'chimney') chimneyCount++;
+    }
+    const wildlifeTotal =
+      (this.wildlifeHasIsland ? this.birds.length : 0) +
+      this.wildlifePlan.roofCats.length +
+      this.wildlifePlan.driftingBoats.length +
+      this.wildlifePlan.umbrellaWalkers.length;
+    const flyingBirds = this.birds.filter((b) => b.state === 'takeoff' || b.state === 'flying').length;
+    return {
+      blockCount: this.grid.size,
+      lifePropKinds: kinds,
+      lifePropCount: this.lastLifeProps.length,
+      chimneyCount,
+      wildlifeTotal,
+      activeBirdPerches:
+        this.wildlifePlan.sparrowPerches.length + this.wildlifePlan.egretPerches.length,
+      flyingBirds,
+    };
+  }
+
   public setPhotoMode(enabled: boolean): void {
     this.photoMode = enabled;
+    this.audio.playUiTap('photo');
     if (enabled) {
       this.hoverPreview.hide();
       this.waterGridOverlay?.setCursor(0, 0, false, true);
@@ -1674,7 +2140,7 @@ export class JiangnanEngine {
         this.grid.delete(key);
         this.history.recordRemove(prev);
         this.skeletonSession.applyEdit(this.grid, { type: 'remove', quadId, y });
-        this.audio.playDemolish();
+        this.audio.playDemolish(y, this.computeSpatialAt(quad.center.x, y, quad.center.z));
         this.demolishInk.spawn(quad, y, prev.palette);
         this.registerNeighborsAnim(quadId, y);
         if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z, 0.72);
@@ -1685,7 +2151,7 @@ export class JiangnanEngine {
     }
 
     if (this.inV2Bounds(quadId, y) && !this.grid.has(key)) {
-      this.disturbSparrowsNearEdit(quadId, y);
+      const startled = this.disturbSparrowsNearEdit(quadId, y);
       const voxel: VoxelData = {
         quadId,
         y,
@@ -1701,11 +2167,11 @@ export class JiangnanEngine {
         palette: this.palette,
         placedAt: this.elapsedTime,
       });
-      this.audio.playPlace(y);
+      this.audio.playPlace(y, this.computeSpatialAt(quad.center.x, y, quad.center.z));
       this.registerCellAnim(quadId, y, 1);
       this.registerNeighborsAnim(quadId, y);
       if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z);
-      this.rebuildWorldFromSkeleton(true);
+      this.rebuildWorldFromSkeleton(true, { quadId, y, startledBirdsCount: startled });
       this.persistCurrentIsland();
     }
   }
@@ -1861,7 +2327,9 @@ export class JiangnanEngine {
     const timeOfDay = getTimeOfDayState(env.timeOfDay);
     this.nightFactor = timeOfDay.nightFactor;
     const azimuth = THREE.MathUtils.degToRad(env.sunAzimuthDeg);
-    const elevation = THREE.MathUtils.degToRad(env.sunElevationDeg);
+    const elevation = THREE.MathUtils.degToRad(
+      getEffectiveLightElevationDeg(env.sunElevationDeg, timeOfDay.nightFactor),
+    );
     this.sunDir.set(
       Math.cos(azimuth) * Math.cos(elevation),
       Math.sin(elevation),
@@ -1871,22 +2339,21 @@ export class JiangnanEngine {
     this.atmosphere.update(dt, env, this.sunDir, this.islandCenter);
     const atmo = this.atmosphere;
     const au = atmo.uniforms;
-    const paletteFrom = TIME_OF_DAY_PALETTE[timeOfDay.paletteFrom];
-    const paletteTo = TIME_OF_DAY_PALETTE[timeOfDay.paletteTo];
-    _timePaletteHorizon.copy(paletteFrom.horizon).lerp(paletteTo.horizon, timeOfDay.paletteBlend);
-    _timePaletteZenith.copy(paletteFrom.zenith).lerp(paletteTo.zenith, timeOfDay.paletteBlend);
-    _timePaletteMist.copy(paletteFrom.mist).lerp(paletteTo.mist, timeOfDay.paletteBlend);
-    _timePaletteCloudLight.copy(paletteFrom.cloudLight).lerp(paletteTo.cloudLight, timeOfDay.paletteBlend);
-    _timePaletteCloudShade.copy(paletteFrom.cloudShade).lerp(paletteTo.cloudShade, timeOfDay.paletteBlend);
-    _timePaletteSea.copy(paletteFrom.sea).lerp(paletteTo.sea, timeOfDay.paletteBlend);
-    const paletteMix = 0.32 + this.nightFactor * 0.5;
+    const colors = timeOfDay.colors;
+    _timePaletteHorizon.set(colors.horizon);
+    _timePaletteZenith.set(colors.zenith);
+    _timePaletteMist.set(colors.mist);
+    _timePaletteCloudLight.set(colors.cloudLight);
+    _timePaletteCloudShade.set(colors.cloudShade);
+    _timePaletteSea.set(colors.seaDeep);
+    // 晴/薄雾以四时色盘为主（贴合概念图），暴雨时向灰青微拉但不冲淡暮/夜基调
+    const paletteMix = Math.max(0.88 - au.uRain.value * 0.16, 0.72 + this.nightFactor * 0.22);
     au.uHorizonColor.value.lerp(_timePaletteHorizon, paletteMix);
     au.uZenithColor.value.lerp(_timePaletteZenith, paletteMix);
     au.uMistColor.value.lerp(_timePaletteMist, paletteMix);
-    au.uCloudLight.value.lerp(_timePaletteCloudLight, paletteMix * 0.72);
-    au.uCloudShade.value.lerp(_timePaletteCloudShade, paletteMix * 0.72);
+    au.uCloudLight.value.lerp(_timePaletteCloudLight, paletteMix * 0.85);
+    au.uCloudShade.value.lerp(_timePaletteCloudShade, paletteMix * 0.85);
     au.uSeaDeep.value.lerp(_timePaletteSea, paletteMix);
-    miniatureDetailUniforms.uNightFactor.value = this.nightFactor;
 
     // 天穹与雾色：雾融入地平雾带，背景色作为无天穹时的兜底
     _tmpColor.copy(au.uMistColor.value);
@@ -1897,35 +2364,66 @@ export class JiangnanEngine {
 
     this.skyDome.mesh.visible = false;
     this.waterSystem.group.visible = false;
+    const weatherImagery = computeWeatherImageryState(env);
     this.silkWater.setVisible(true);
+    this.silkWater.setRippleEnabled(this.imageryFlags.ripples);
+    this.silkWater.setPalette(
+      colors.waterColor,
+      colors.waterLight,
+      colors.waterFar,
+      colors.waterInk,
+      colors.waterFoam,
+    );
     this.silkWater.setIsland(this.islandBounds.centerX, this.islandBounds.centerZ, this.islandBounds.radiusXZ);
     this.silkWater.update(this.elapsedTime, this.camera);
-    this.rain.setVisible(this.imageryFlags.rain && env.rainIntensity > 0.001);
+    const showRainLines =
+      this.imageryFlags.rain &&
+      (weatherImagery.rainStreakIntensity > 0.001 || weatherImagery.eaveDripIntensity > 0.01);
+    const showWeatherParticles =
+      showRainLines ||
+      (this.imageryFlags.petals &&
+        (weatherImagery.plumPetalDensity > 0.01 || weatherImagery.willowCatkinDensity > 0.01));
+    this.rain.setVisible(showRainLines, showWeatherParticles);
 
-    // 光影：低日偏暖；云量与掠过的云影压暗日光、柔化并减淡阴影，阴天天光略增
-    const elevDeg = env.sunElevationDeg;
-    const warmth = 1 - THREE.MathUtils.smoothstep(elevDeg, 14, 48);
+    // 光影：四时色盘驱动主光方向、色温与强度，同时尊重手动调节与云雨遮挡
     const cover = atmo.cloudCover;
     const occl = atmo.sunOcclusion;
-    const sunDim = (1 - 0.5 * occl) * (1 - 0.22 * cover) * (1 - 0.18 * au.uRain.value);
+    const sunDim = (1 - 0.42 * occl) * (1 - 0.18 * cover) * (1 - 0.15 * au.uRain.value);
     const daylight = 1 - this.nightFactor;
-    this.keyLight.color.copy(_daySun).lerp(_warmSun, warmth * 0.75).lerp(_overcastSun, cover * 0.4);
-    this.keyLight.intensity = 2.05 * env.lightIntensity * sunDim * (0.08 + daylight * 0.92);
+    _timeSunColor.set(colors.sunColor);
+    this.keyLight.color.copy(_timeSunColor).lerp(_overcastSun, cover * 0.28 * daylight);
+    this.keyLight.intensity = 2.05 * env.lightIntensity * sunDim * (0.14 + daylight * 0.86);
     this.keyLight.shadow.radius = 2.4 + cover * 3.2 + occl * 2;
     this.keyLight.shadow.intensity = THREE.MathUtils.clamp(1 - 0.4 * occl - 0.2 * cover, 0.35, 1);
-    this.hemiLight.color.copy(_dayHemiSky).lerp(au.uZenithColor.value, 0.35).lerp(_nightHemiSky, this.nightFactor);
-    this.hemiLight.groundColor.copy(_dayHemiGnd).lerp(au.uSeaDeep.value, 0.4).lerp(_nightHemiGnd, this.nightFactor);
+    this.hemiLight.color.copy(_dayHemiSky).lerp(au.uZenithColor.value, 0.45).lerp(_nightHemiSky, this.nightFactor);
+    this.hemiLight.groundColor.copy(_dayHemiGnd).lerp(au.uSeaDeep.value, 0.45).lerp(_nightHemiGnd, this.nightFactor);
     this.hemiLight.intensity = 0.72 * (0.2 + 0.8 * env.lightIntensity) *
-      (1 + 0.2 * cover + 0.15 * occl) * (1 - this.nightFactor * 0.72);
-    this.rimLight.intensity = 0.36 * env.lightIntensity * (1 - 0.3 * cover) * (1 - this.nightFactor * 0.78);
+      (1 + 0.18 * cover + 0.12 * occl) * (1 - this.nightFactor * 0.68);
+    this.rimLight.intensity = 0.36 * env.lightIntensity * (1 - 0.3 * cover) * (1 - this.nightFactor * 0.72);
+    // C1 规范：夜灯与窗光全部在合批材质内完成（零 PointLight）
     for (let i = 0; i < this.nightLights.length; i++) {
-      this.nightLights[i].intensity = i < this.activeNightLightCount ? this.nightFactor * 0.34 : 0;
+      this.nightLights[i].intensity = 0;
     }
+
+    miniatureDetailUniforms.uTimeOfDay.value = env.timeOfDay;
+    miniatureDetailUniforms.uNightFactor.value = this.nightFactor;
+    miniatureDetailUniforms.uWindowGlow.value = timeOfDay.windowGlow;
+    miniatureDetailUniforms.uLanternGlow.value = timeOfDay.lanternGlow;
+    miniatureDetailUniforms.uRiverLanternGlow.value = timeOfDay.riverLanternGlow;
+    miniatureDetailUniforms.uSunDir.value.copy(this.sunDir);
+    miniatureDetailUniforms.uSunColor.value.copy(this.keyLight.color);
+    miniatureDetailUniforms.uSunIntensity.value = env.lightIntensity * sunDim;
+    miniatureDetailUniforms.uSkyFillTop.value.set(colors.skyFillTop);
+    miniatureDetailUniforms.uSkyFillBottom.value.set(colors.skyFillBottom);
+    miniatureDetailUniforms.uShoreWhite.value.set(colors.shoreWhite);
+    miniatureDetailUniforms.uWindStrength.value = Math.max(0.28, atmo.wind + atmo.gust * 0.45);
+    miniatureDetailUniforms.uWindDir.value.copy(atmo.windDir);
+    miniatureDetailUniforms.uWetness.value = weatherImagery.surfaceWetness;
 
     this.skyLanternRoot.visible = false;
     this.smokeRoot.visible = this.imageryFlags.smoke;
     this.materials.updateAtmosphere(this.nightFactor, this.elapsedTime);
-    this.materials.setWetness(au.uRain.value);
+    this.materials.setWetness(weatherImagery.surfaceWetness);
     if (this.bloomPass) this.bloomPass.strength = 0;
     if (this.tiltShiftPass) {
       this.tiltShiftPass.enabled = !this.isSoftwareGl;
@@ -1937,12 +2435,54 @@ export class JiangnanEngine {
       tu.uMist.value.copy(au.uMistColor.value);
     }
 
-    // 环境声：每 0.25s 同步一次天气参数
+    // S5 空间声景：每 0.25s 同步天气底噪与四时稀疏空间环境事件
     this.ambienceTimer -= dt;
     if (this.ambienceTimer <= 0) {
+      const stepSec = Math.max(0.25, 0.25 - this.ambienceTimer);
       this.ambienceTimer = 0.25;
-      this.audio.updateWeather(env.rainIntensity, atmo.wind, atmo.gust, env.fogIntensity);
+      this.soundBoats.length = 0;
+      for (let i = 0; i < this.wildlifePlan.driftingBoats.length; i++) {
+        const pose = sampleBoatRoute(this.wildlifePlan.driftingBoats[i], this.elapsedTime);
+        this.soundBoats.push({ x: pose.pos.x, y: pose.bobY, z: pose.pos.z });
+      }
+      this.soundBirds.length = 0;
+      for (let i = 0; i < this.birds.length; i++) {
+        const b = this.birds[i];
+        this.soundBirds.push({ x: b.position.x, y: b.position.y, z: b.position.z });
+      }
+      this.audio.updateSoundscape(stepSec, {
+        timeOfDay: env.timeOfDay,
+        rain: env.rainIntensity,
+        wind: atmo.wind,
+        gust: atmo.gust,
+        fog: env.fogIntensity,
+        camera: this.getCameraBasis(),
+        anchors: {
+          islandCenter: { x: this.islandBounds.centerX, y: 0.5, z: this.islandBounds.centerZ },
+          blockCount: this.grid.size,
+          boats: this.soundBoats,
+          birds: this.soundBirds,
+          eaves: this.soundEaves,
+          streets: this.soundStreets,
+          trees: this.soundTrees,
+        },
+      });
     }
+  }
+
+  private getCameraBasis(): CameraBasis {
+    this.camera.updateMatrixWorld();
+    this.camRightScratch.setFromMatrixColumn(this.camera.matrixWorld, 0).normalize();
+    this.camForwardScratch.setFromMatrixColumn(this.camera.matrixWorld, 2).multiplyScalar(-1).normalize();
+    return {
+      position: { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+      right: { x: this.camRightScratch.x, y: this.camRightScratch.y, z: this.camRightScratch.z },
+      forward: { x: this.camForwardScratch.x, y: this.camForwardScratch.y, z: this.camForwardScratch.z },
+    };
+  }
+
+  private computeSpatialAt(x: number, y: number, z: number): SpatialAudioParams {
+    return computeSpatialAudioParams({ x, y, z }, this.getCameraBasis());
   }
 
   private tick = (): void => {
@@ -1970,6 +2510,7 @@ export class JiangnanEngine {
     if (this.disposed) return;
     this.elapsedTime += dt;
     miniatureDetailUniforms.uTime.value = this.elapsedTime;
+    this.syncWindowFlashUniforms();
     this.hoverPreview.update(dt);
     this.waterGridOverlay?.update(dt);
     this.demolishInk.update(dt);
@@ -1996,33 +2537,52 @@ export class JiangnanEngine {
     // 7. Independently circle, land along the eaves and startle into flight when disturbed.
     this.updateSparrows(dt);
 
-    // 8. Animate Rising Chimney Smoke Wisps (Day Rain Mode)
-    if (this.smokeRoot.visible) {
-      const dayFade = Math.max(0, 1 - this.nightFactor * 1.4);
+    // 8. Animate Rising Chimney Smoke Wisps (single InstancedMesh; density tracks time-of-day hearth rhythm)
+    const smokeDensity = getTimeOfDayState(this.environmentSettings.timeOfDay).smokeDensity;
+    const smokeVisible = this.imageryFlags.smoke && this.smokePuffs.length > 0 && smokeDensity > 0.01;
+    this.smokeMesh.visible = smokeVisible;
+    if (smokeVisible) {
+      this.smokeMesh.count = this.smokePuffs.length;
+      const windX = this.atmosphere.windDir.x * (0.28 + this.atmosphere.wind * 0.42);
+      const windZ = this.atmosphere.windDir.y * (0.28 + this.atmosphere.wind * 0.42);
       for (let i = 0; i < this.smokePuffs.length; i++) {
         const p = this.smokePuffs[i];
         p.age += dt;
         if (p.age >= p.life) p.age -= p.life;
         const frac = p.age / p.life;
-        p.mesh.position.set(
-          p.origin.x + p.driftX * frac * 1.4 + Math.sin(this.elapsedTime * 1.4 + i) * 0.05,
-          p.origin.y + frac * 1.15,
-          p.origin.z + p.driftZ * frac * 1.4,
+        const curl = Math.sin(this.elapsedTime * 1.35 + frac * 5.2 + i * 0.7) * (0.04 + frac * 0.08);
+        _smokeDummy.position.set(
+          p.origin.x + (windX + p.driftX * 0.3) * frac * 1.45 + curl,
+          p.origin.y + frac * 1.28,
+          p.origin.z + (windZ + p.driftZ * 0.3) * frac * 1.45 + curl * 0.6,
         );
-        const s = 0.55 + frac * 1.75;
-        p.mesh.scale.setScalar(s);
-        p.mat.opacity = Math.sin(frac * Math.PI) * 0.22 * dayFade;
+        _smokeDummy.rotation.set(0, 0, 0);
+        const rad = 0.44 + frac * 1.45;
+        _smokeDummy.scale.set(rad * 0.92, rad * 1.18, rad * 0.92);
+        _smokeDummy.updateMatrix();
+        this.smokeMesh.setMatrixAt(i, _smokeDummy.matrix);
+        const fadeIn = Math.min(1, frac / 0.16);
+        const fadeOut = Math.pow(1 - frac, 1.35);
+        this.smokeOpacityArray[i] = fadeIn * fadeOut * 0.36 * smokeDensity;
       }
+      this.smokeMesh.instanceMatrix.needsUpdate = true;
+      this.smokeOpacityAttr.needsUpdate = true;
     }
 
-    // 9. Animate Slanted Rain Streaks & Raindrop Ripples
+    // 9. S4 天气意象：细雨斜丝、檐下滴水、落梅、柳絮与水面雨点涟漪（复用原有 2 Draw Calls）
     const target = this.controls.target;
     const camDist = this.camera.position.distanceTo(target);
-    if (this.rain.lines.visible) {
-      const rain = this.environmentSettings.rainIntensity;
+    const weatherImagery = computeWeatherImageryState(this.environmentSettings);
+    if (this.rain.lines.visible || this.rain.splashes.visible) {
+      const rain = weatherImagery.rainStreakIntensity;
       this.rainFocus.set(target.x, 0, target.z);
       const hits = this.rain.update(dt, {
-        intensity: rain,
+        intensity: this.imageryFlags.rain ? rain : 0,
+        eaveDripIntensity: this.imageryFlags.rain ? weatherImagery.eaveDripIntensity : 0,
+        plumPetalDensity: weatherImagery.plumPetalDensity,
+        willowCatkinDensity: weatherImagery.willowCatkinDensity,
+        petalsEnabled: this.imageryFlags.petals,
+        nightFactor: this.nightFactor,
         windDir: this.atmosphere.windDir,
         wind: this.atmosphere.wind,
         focus: this.rainFocus,
@@ -2031,14 +2591,17 @@ export class JiangnanEngine {
       });
       this.rainHitAccumulator += hits;
 
-      this.raindropTimer -= dt;
-      if (this.raindropTimer <= 0) {
-        this.raindropTimer = 0.16 + this.rand() * 0.22 + (1 - rain) * 0.4;
-        if (this.imageryFlags.ripples) {
-          const spread = THREE.MathUtils.clamp(camDist * 0.45, 6, 18);
-          const rx = target.x + (this.rand() - 0.5) * 2 * spread;
-          const rz = target.z + (this.rand() - 0.5) * 2 * spread;
-          this.spawnRipple(rx, rz, 1.1 + rain * 0.8, 0.6 + rain * 0.25);
+      if (this.imageryFlags.rain && (rain > 0.02 || weatherImagery.eaveDripIntensity > 0.05)) {
+        this.raindropTimer -= dt;
+        if (this.raindropTimer <= 0) {
+          const dropRate = Math.max(rain, weatherImagery.eaveDripIntensity * 0.45);
+          this.raindropTimer = 0.16 + this.rand() * 0.22 + (1 - dropRate) * 0.42;
+          if (this.imageryFlags.ripples) {
+            const spread = THREE.MathUtils.clamp(camDist * 0.45, 6, 18);
+            const rx = target.x + (this.rand() - 0.5) * 2 * spread;
+            const rz = target.z + (this.rand() - 0.5) * 2 * spread;
+            this.spawnRipple(rx, rz, 1.05 + dropRate * 0.75, 0.55 + dropRate * 0.25);
+          }
         }
       }
       if (this.rainHitAccumulator > 0) {
@@ -2070,21 +2633,7 @@ export class JiangnanEngine {
       }
     }
 
-    // 11. Animate Expanding & Fading Water Ripples
-    for (let i = 0; i < this.ripples.length; i++) {
-      const r = this.ripples[i];
-      if (!r.active) continue;
-      r.age += dt;
-      const p = r.age / r.duration;
-      if (p >= 1) {
-        r.active = false;
-        r.mesh.visible = false;
-      } else {
-        const eased = 1 - Math.pow(1 - p, 2);
-        r.mesh.scale.setScalar(0.35 + eased * r.maxScale);
-        r.mat.opacity = (1 - p) * (1 - p) * 0.58;
-      }
-    }
+    // 11. Water ripples are evaluated directly inside silkWater's shader (0 extra Draw Calls).
 
     const resetting = this.cameraResetAnim.step(dt, this.camera.position, this.controls.target);
     if (resetting) {
@@ -2301,14 +2850,38 @@ export class JiangnanEngine {
     if (flags.smoke !== undefined) this.imageryFlags.smoke = flags.smoke;
   }
 
+  public setTimeOfDay(timeOfDay: number): void {
+    const next = applyTimeOfDayDefaults(this.environmentSettings, timeOfDay);
+    this.setEnvironmentSettings(next);
+    this.callbacks.onEnvironmentSync?.(this.environmentSettings);
+    this.updateAtmosphereBlend(0);
+  }
+
+  public patchEnvironmentSettings(update: Partial<BuildEnvironmentSettings>): void {
+    const next = applyEnvironmentUpdate(this.environmentSettings, update);
+    this.setEnvironmentSettings(next);
+    this.callbacks.onEnvironmentSync?.(this.environmentSettings);
+    this.updateAtmosphereBlend(0);
+  }
+
   public setEnvironmentSettings(settings: BuildEnvironmentSettings): void {
+    const prevTimeOfDay = this.environmentSettings.timeOfDay;
     this.environmentSettings = normalizeBuildEnvironmentSettings(settings);
     this.updateKeyLightPosition();
+    if (typeof document !== 'undefined') {
+      document.body.dataset.timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay).key;
+    }
+    if (Math.abs(prevTimeOfDay - this.environmentSettings.timeOfDay) > 0.0005) {
+      this.persistCurrentIsland();
+    }
   }
 
   private updateKeyLightPosition(): void {
+    const timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay);
     const azimuth = THREE.MathUtils.degToRad(this.environmentSettings.sunAzimuthDeg);
-    const elevation = THREE.MathUtils.degToRad(this.environmentSettings.sunElevationDeg);
+    const elevation = THREE.MathUtils.degToRad(
+      getEffectiveLightElevationDeg(this.environmentSettings.sunElevationDeg, timeOfDay.nightFactor),
+    );
     const distance = Math.hypot(14, 22, 12);
     const horizontal = Math.cos(elevation) * distance;
     this.keyLight.target.position.set(
@@ -2394,8 +2967,9 @@ export class JiangnanEngine {
       this.waterPickPlane.geometry.dispose();
       (this.waterPickPlane.material as THREE.Material).dispose();
     }
+    this.livingWorld.dispose();
     this.smokeSphereGeo.dispose();
-    for (const p of this.smokePuffs) p.mat.dispose();
+    this.smokeMat.dispose();
     if (this.waterGridOverlay) {
       this.waterGridOverlay.dispose();
       this.waterGridOverlay = null;

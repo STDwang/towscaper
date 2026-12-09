@@ -1,0 +1,362 @@
+[
+  {
+    "island": "demo",
+    "time": "dawn",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_demo_dawn_default.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 1.2
+  },
+  {
+    "island": "demo",
+    "time": "dawn",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_demo_dawn_low.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 1.1
+  },
+  {
+    "island": "demo",
+    "time": "dawn",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_demo_dawn_far.png",
+    "drawCalls": 12,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 169.3
+  },
+  {
+    "island": "demo",
+    "time": "noon",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_demo_noon_default.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 1.1
+  },
+  {
+    "island": "demo",
+    "time": "noon",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_demo_noon_low.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "demo",
+    "time": "noon",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_demo_noon_far.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 0.8
+  },
+  {
+    "island": "demo",
+    "time": "dusk",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_demo_dusk_default.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 1
+  },
+  {
+    "island": "demo",
+    "time": "dusk",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_demo_dusk_low.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "demo",
+    "time": "dusk",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_demo_dusk_far.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 1
+  },
+  {
+    "island": "demo",
+    "time": "night",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_demo_night_default.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 0.8
+  },
+  {
+    "island": "demo",
+    "time": "night",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_demo_night_low.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 0.8
+  },
+  {
+    "island": "demo",
+    "time": "night",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_demo_night_far.png",
+    "drawCalls": 11,
+    "triangles": 32452,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261206",
+    "time": "dawn",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_dawn_default.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261206",
+    "time": "dawn",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_dawn_low.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 1.1
+  },
+  {
+    "island": "random_20261206",
+    "time": "dawn",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_dawn_far.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261206",
+    "time": "noon",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_noon_default.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 1.5
+  },
+  {
+    "island": "random_20261206",
+    "time": "noon",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_noon_low.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.8
+  },
+  {
+    "island": "random_20261206",
+    "time": "noon",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_noon_far.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261206",
+    "time": "dusk",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_dusk_default.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.8
+  },
+  {
+    "island": "random_20261206",
+    "time": "dusk",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_dusk_low.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261206",
+    "time": "dusk",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_dusk_far.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 1
+  },
+  {
+    "island": "random_20261206",
+    "time": "night",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_night_default.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 2.1
+  },
+  {
+    "island": "random_20261206",
+    "time": "night",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_night_low.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.8
+  },
+  {
+    "island": "random_20261206",
+    "time": "night",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261206_night_far.png",
+    "drawCalls": 11,
+    "triangles": 62924,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261209",
+    "time": "dawn",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_dawn_default.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 1.3
+  },
+  {
+    "island": "random_20261209",
+    "time": "dawn",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_dawn_low.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "dawn",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_dawn_far.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "noon",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_noon_default.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 1.4
+  },
+  {
+    "island": "random_20261209",
+    "time": "noon",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_noon_low.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "noon",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_noon_far.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261209",
+    "time": "dusk",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_dusk_default.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "dusk",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_dusk_low.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "dusk",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_dusk_far.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "night",
+    "preset": "default",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_night_default.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.7
+  },
+  {
+    "island": "random_20261209",
+    "time": "night",
+    "preset": "low",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_night_low.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  },
+  {
+    "island": "random_20261209",
+    "time": "night",
+    "preset": "far",
+    "file": "artifacts/gate/S2/shots/r2_random_20261209_night_far.png",
+    "drawCalls": 10,
+    "triangles": 37882,
+    "textureBytes": 3,
+    "frameMs": 0.9
+  }
+]

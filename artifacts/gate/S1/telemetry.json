@@ -1,0 +1,842 @@
+{
+  "card": "S1",
+  "round": 2,
+  "viewport": "1920x1080",
+  "totalViews": 36,
+  "shotsCaptured": 20,
+  "minDrawCalls": 10,
+  "maxDrawCalls": 11,
+  "drawCallGatePass": true,
+  "maxTriangles": 58352,
+  "consoleErrors": [],
+  "records": [
+    {
+      "island": "demo",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "default",
+      "shot": "artifacts/gate/S1/shots_r2/demo_dawn_default.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 1.38,
+      "p95FrameMs": 1.9,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "low",
+      "shot": "artifacts/gate/S1/shots_r2/demo_dawn_low.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.78,
+      "p95FrameMs": 1.5,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/demo_dawn_far.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.98,
+      "p95FrameMs": 1.6,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "default",
+      "shot": "artifacts/gate/S1/shots_r2/demo_noon_default.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.88,
+      "p95FrameMs": 1.1,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "low",
+      "shot": "artifacts/gate/S1/shots_r2/demo_noon_low.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.8,
+      "p95FrameMs": 1.5,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/demo_noon_far.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 1.14,
+      "p95FrameMs": 2.3,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "default",
+      "shot": "artifacts/gate/S1/shots_r2/demo_dusk_default.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.72,
+      "p95FrameMs": 1.2,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "low",
+      "shot": "artifacts/gate/S1/shots_r2/demo_dusk_low.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.8,
+      "p95FrameMs": 1.5,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/demo_dusk_far.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.8,
+      "p95FrameMs": 1.7,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "default",
+      "shot": "artifacts/gate/S1/shots_r2/demo_night_default.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.56,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "low",
+      "shot": "artifacts/gate/S1/shots_r2/demo_night_low.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.54,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "demo",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/demo_night_far.png",
+      "drawCalls": 11,
+      "triangles": 28048,
+      "textureBytes": 3,
+      "avgFrameMs": 0.52,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.38,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.72,
+      "p95FrameMs": 1.2,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261206_dawn_far.png",
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.88,
+      "p95FrameMs": 1.3,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.52,
+      "p95FrameMs": 1,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.62,
+      "p95FrameMs": 1.1,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261206_noon_far.png",
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.64,
+      "p95FrameMs": 1.3,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.5,
+      "p95FrameMs": 1.1,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.44,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261206_dusk_far.png",
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.54,
+      "p95FrameMs": 1,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.4,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.42,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261206",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261206_night_far.png",
+      "drawCalls": 11,
+      "triangles": 58352,
+      "textureBytes": 3,
+      "avgFrameMs": 0.7,
+      "p95FrameMs": 1.3,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.36,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.38,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "dawn",
+      "timeValue": 0.0,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261209_dawn_far.png",
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.78,
+      "p95FrameMs": 1.1,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.42,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.48,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "noon",
+      "timeValue": 0.33,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261209_noon_far.png",
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.52,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.48,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.44,
+      "p95FrameMs": 0.9,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "dusk",
+      "timeValue": 0.67,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261209_dusk_far.png",
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.38,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "default",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.34,
+      "p95FrameMs": 0.8,
+      "camera": {
+        "pos": [
+          13.6,
+          10.8,
+          7.6
+        ],
+        "fovDeg": 30,
+        "yawDeg": 60.8,
+        "pitchDeg": -31.91
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "low",
+      "shot": null,
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.78,
+      "p95FrameMs": 1.8,
+      "camera": {
+        "pos": [
+          12.9739,
+          7.281,
+          8.107
+        ],
+        "fovDeg": 30,
+        "yawDeg": 58,
+        "pitchDeg": -22
+      },
+      "renderParamsHash": "5e8e9527"
+    },
+    {
+      "island": "random_20261209",
+      "timeOfDay": "night",
+      "timeValue": 1.0,
+      "preset": "far",
+      "shot": "artifacts/gate/S1/shots_r2/random_20261209_night_far.png",
+      "drawCalls": 10,
+      "triangles": 34642,
+      "textureBytes": 3,
+      "avgFrameMs": 0.8,
+      "p95FrameMs": 1.3,
+      "camera": {
+        "pos": [
+          26,
+          21,
+          15.5
+        ],
+        "fovDeg": 30,
+        "yawDeg": 59.2,
+        "pitchDeg": -33.32
+      },
+      "renderParamsHash": "5e8e9527"
+    }
+  ]
+}

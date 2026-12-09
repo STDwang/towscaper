@@ -327,17 +327,19 @@ export function createSongSkyDome(atmosphere: AtmosphereState): SongSkyDome {
           sky = mix(sky, vec3(0.30, 0.34, 0.34), edge * fade * 0.34 * (1.0 - uRain * 0.4));
         }
 
-        sky = mix(sky, vec3(1.0, 0.96, 0.88), disc * clearSky * (1.0 - cloudAmt) * uLight);
+        float sunMask = smoothstep(0.32, 0.62, uLight);
+        sky = mix(sky, vec3(1.0, 0.94, 0.84), disc * clearSky * (1.0 - cloudAmt) * sunMask);
 
-        // 远山三叠（远山淡影），被雾吃掉
+        // 远山三叠（远山淡影），随天色从晨青、暮紫到夜墨自然过渡
         float mFar = ridge(azim, 1.2, 0.05, 0.05);
         float mMid = ridge(azim, 3.8, 0.036, 0.03);
         float mNear = ridge(azim, 6.1, 0.026, 0.013);
         float baseMist = smoothstep(-0.01, 0.04, elev);
         float mountainVis = 1.0 - uFog * 0.6;
-        vec3 inkFar = mix(uHorizonColor, vec3(0.52, 0.62, 0.62), 0.45);
-        vec3 inkMid = mix(uHorizonColor, vec3(0.42, 0.54, 0.55), 0.55);
-        vec3 inkNear = mix(uHorizonColor, vec3(0.34, 0.46, 0.47), 0.6);
+        vec3 mountainInk = mix(uZenithColor, uSeaDeep, 0.48) * 0.82;
+        vec3 inkFar = mix(uHorizonColor, mountainInk, 0.42);
+        vec3 inkMid = mix(uHorizonColor, mountainInk * 0.86, 0.56);
+        vec3 inkNear = mix(uHorizonColor, mountainInk * 0.72, 0.66);
         sky = mix(sky, inkFar, smoothstep(mFar + 0.006, mFar - 0.004, elev) * baseMist * 0.5 * mountainVis);
         sky = mix(sky, inkMid, smoothstep(mMid + 0.005, mMid - 0.004, elev) * baseMist * 0.6 * mountainVis);
         sky = mix(sky, inkNear, smoothstep(mNear + 0.004, mNear - 0.003, elev) * baseMist * 0.58 * mountainVis);

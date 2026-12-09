@@ -5,6 +5,7 @@ import {
   type IrregularQuadGrid,
   type PaletteId,
 } from '../../../game/types';
+import { lifePropKey } from '../../../game/placementChain';
 import { LAYER_HEIGHT, PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
 import { evaluateLifeProps, type LifeProp } from '../../../skeleton/props';
 import {
@@ -28,8 +29,22 @@ import type {
   WallSegment,
 } from '../../../skeleton/types';
 
+export interface MiniatureLookOptions {
+  /**
+   * 为实时渲染合并建筑与水面批：将全部不透明建筑归并为 FrontSide + DoubleSide 两批，
+   * 岸线留白与深水岸带归并为 1 批，并额外提供单批次倒影 Mesh，确保全帧 Draw Calls <= 12。
+   */
+  batched?: boolean;
+  /** 可选：复用调用方已求值的生活小物列表，避免重复求值 */
+  lifeProps?: readonly LifeProp[];
+  /** S6：待萌发生活小物表（lifePropKey -> sproutStartTime，落块 +0.50s 后破土长出） */
+  propSprouts?: ReadonlyMap<string, number>;
+}
+
 export interface MiniatureLookHandle {
   group: THREE.Group;
+  /** 单批次合并倒影网格（合并全部不透明建筑，供 reflectionGroup 以 1 Draw Call 渲染） */
+  reflectionMesh: THREE.Mesh | null;
   dispose(): void;
 }
 
@@ -43,66 +58,70 @@ export interface CellAnimEntry {
   anchor: Vec3;
 }
 
-/** F1/F2/B6 共享相机距离、墨色与时间 uniform（由 engine.ts 每帧更新） */
+/** F1/F2/B6/S1 共享相机距离、墨色、时辰光照与暖灯 uniform（由 engine.ts 每帧更新） */
 export const miniatureDetailUniforms = {
   uCameraDist: { value: 18.0 },
   uInkColor: { value: new THREE.Color('#23282B') },
   uTime: { value: 0.0 },
+  uTimeOfDay: { value: 0.0 },
   uNightFactor: { value: 0.0 },
+  uWindowGlow: { value: 0.0 },
+  uLanternGlow: { value: 0.0 },
+  uRiverLanternGlow: { value: 0.0 },
+  uSunDir: { value: new THREE.Vector3(0.52, 0.78, 0.35).normalize() },
+  uSunColor: { value: new THREE.Color('#F3E8D0') },
+  uSunIntensity: { value: 0.86 },
+  uSkyFillTop: { value: new THREE.Color('#7B9AA2') },
+  uSkyFillBottom: { value: new THREE.Color('#435864') },
+  uShoreWhite: { value: new THREE.Color('#E6E1D2') },
+  uWindStrength: { value: 0.35 },
+  uWindDir: { value: new THREE.Vector2(0.86, 0.51) },
+  uWetness: { value: 0.35 },
+  /** S6 落块反馈链：4 槽邻窗轻亮 uniform（xyz = 邻窗世界坐标，w = 暖亮强度 0..1），0 额外 Draw Call / PointLight */
+  uWindowFlash: {
+    value: [
+      new THREE.Vector4(0, -999, 0, 0),
+      new THREE.Vector4(0, -999, 0, 0),
+      new THREE.Vector4(0, -999, 0, 0),
+      new THREE.Vector4(0, -999, 0, 0),
+    ],
+  },
 };
 
-type MineralKind =
-  | 'plinth'
-  | 'wall_ink'
-  | 'wall_wood'
-  | 'wall_slate'
-  | 'roof'
-  | 'wood'
-  | 'opening'
-  | 'water_accent'
-  | 'gold'
-  | 'shore_white'
-  | 'shore_deep';
-
 /**
- * F2 宋代工笔界画矿物颜料着色器（docs/06 第 3.3、3.4、3.6、3.7 节）：
- * - 暖色定向日光、冷色天光补光与柔和轮廓高光；
- * - 工笔晕染：屋面由屋脊向檐口渐浅、墙面檐下花青色带 + 墙根略深、台基水线加深；
- * - 表面颜料颗粒（±3% 明度微噪）+ fwidth 抗锯齿第三级细节线（拉远 14..23 最先淡出）；
- * - 仅泥金（gold）带极轻视角流光，其余表面保持哑光并接收柔和投影。
+ * F2/S1 宋代工笔界画矿物颜料着色器：
+ * - 逐顶点 aMatInfo.x 编码材质模式（0=木/窗/绿植, 1=瓦面, 2=台基, 3=粉墙, 4=青砖, 5=木楼墙, 6=泥金, 7=岸线留白/深水带），
+ *   aMatInfo.y 编码 G-Buffer 类别 ID（供 InkLinePass 跨类别描线），支持全岛建筑合批至极少 Draw Calls；
+ * - 晨/午/暮/夜连续时辰驱动主光方向、色温、天光冷暖补光与岸线明暗；
+ * - 暮/夜按逐窗哈希阈值（编码在 aEmission 0.15..0.85）逐盏点亮窗灯，以 C1 墨线窗格+暖金晕染呈现，不新增 PointLight；
+ * - 檐下灯笼（aEmission ≈ 0.90）与河灯（aEmission ≈ 0.96）合并进既有批次，0 额外 Draw Call。
  */
 function createMineralPigmentMaterial(
-  kind: MineralKind,
-  hexColor: number,
   doubleSide = false,
+  transparent = false,
 ): THREE.ShaderMaterial {
-  const modeCode =
-    kind === 'roof'
-      ? 1
-      : kind === 'plinth'
-        ? 2
-        : kind === 'wall_ink'
-          ? 3
-          : kind === 'wall_slate'
-            ? 4
-            : kind === 'wall_wood'
-              ? 5
-              : kind === 'gold'
-                ? 6
-                : kind === 'shore_white' || kind === 'shore_deep'
-                  ? 7
-                  : 0;
-
   const uniforms = THREE.UniformsUtils.merge([
     THREE.UniformsLib.lights,
     {
-      uBaseColor: { value: new THREE.Color(hexColor) },
       uIndigoColor: { value: new THREE.Color('#2F4A62') },
       uInkColor: { value: miniatureDetailUniforms.uInkColor.value },
       uCameraDist: { value: miniatureDetailUniforms.uCameraDist.value },
       uTime: { value: miniatureDetailUniforms.uTime.value },
+      uTimeOfDay: { value: miniatureDetailUniforms.uTimeOfDay.value },
       uNightFactor: { value: miniatureDetailUniforms.uNightFactor.value },
-      uMode: { value: modeCode },
+      uWindowGlow: { value: miniatureDetailUniforms.uWindowGlow.value },
+      uLanternGlow: { value: miniatureDetailUniforms.uLanternGlow.value },
+      uRiverLanternGlow: { value: miniatureDetailUniforms.uRiverLanternGlow.value },
+      uSunDir: { value: miniatureDetailUniforms.uSunDir.value },
+      uSunColor: { value: miniatureDetailUniforms.uSunColor.value },
+      uSunIntensity: { value: miniatureDetailUniforms.uSunIntensity.value },
+      uSkyFillTop: { value: miniatureDetailUniforms.uSkyFillTop.value },
+      uSkyFillBottom: { value: miniatureDetailUniforms.uSkyFillBottom.value },
+      uShoreWhite: { value: miniatureDetailUniforms.uShoreWhite.value },
+      uWindStrength: { value: miniatureDetailUniforms.uWindStrength.value },
+      uWindDir: { value: miniatureDetailUniforms.uWindDir.value },
+      uWetness: { value: miniatureDetailUniforms.uWetness.value },
+      uWindowFlash: { value: miniatureDetailUniforms.uWindowFlash.value },
       uPlinthHeight: { value: PLINTH_HEIGHT },
       uLayerHeight: { value: LAYER_HEIGHT },
     },
@@ -110,26 +129,45 @@ function createMineralPigmentMaterial(
   uniforms.uInkColor = miniatureDetailUniforms.uInkColor;
   uniforms.uCameraDist = miniatureDetailUniforms.uCameraDist;
   uniforms.uTime = miniatureDetailUniforms.uTime;
+  uniforms.uTimeOfDay = miniatureDetailUniforms.uTimeOfDay;
   uniforms.uNightFactor = miniatureDetailUniforms.uNightFactor;
+  uniforms.uWindowGlow = miniatureDetailUniforms.uWindowGlow;
+  uniforms.uLanternGlow = miniatureDetailUniforms.uLanternGlow;
+  uniforms.uRiverLanternGlow = miniatureDetailUniforms.uRiverLanternGlow;
+  uniforms.uSunDir = miniatureDetailUniforms.uSunDir;
+  uniforms.uSunColor = miniatureDetailUniforms.uSunColor;
+  uniforms.uSunIntensity = miniatureDetailUniforms.uSunIntensity;
+  uniforms.uSkyFillTop = miniatureDetailUniforms.uSkyFillTop;
+  uniforms.uSkyFillBottom = miniatureDetailUniforms.uSkyFillBottom;
+  uniforms.uShoreWhite = miniatureDetailUniforms.uShoreWhite;
+  uniforms.uWindStrength = miniatureDetailUniforms.uWindStrength;
+  uniforms.uWindDir = miniatureDetailUniforms.uWindDir;
+  uniforms.uWetness = miniatureDetailUniforms.uWetness;
+  uniforms.uWindowFlash = miniatureDetailUniforms.uWindowFlash;
 
   return new THREE.ShaderMaterial({
     uniforms,
     side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
     lights: true,
-    transparent: kind === 'shore_deep',
-    depthWrite: kind !== 'shore_deep',
+    transparent,
+    depthWrite: !transparent,
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
       attribute vec3 aAnchor;
       attribute vec2 aBirth;
       attribute float aEmission;
+      attribute vec2 aMatInfo;
       uniform float uTime;
+      uniform float uWindStrength;
+      uniform vec2 uWindDir;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vVertColor;
       varying float vEmission;
+      varying float vMode;
       varying float vInkProgress;
       varying float vAnimMode;
+      varying float vSproutAlpha;
       varying vec3 vLocalOffset;
       #include <common>
       #include <shadowmap_pars_vertex>
@@ -147,13 +185,68 @@ function createMineralPigmentMaterial(
         return mix(1.04, 1.0, e);
       }
 
+      float evalSproutScale(float t) {
+        if (t <= 0.0) return 0.001;
+        if (t >= 0.34) return 1.0;
+        if (t < 0.20) {
+          float u = t / 0.20;
+          float e = 1.0 - pow(1.0 - u, 2.4);
+          return mix(0.001, 1.08, e);
+        }
+        float u = (t - 0.20) / 0.14;
+        float e = u * u * (3.0 - 2.0 * u);
+        return mix(1.08, 1.0, e);
+      }
+
       void main() {
         vec3 pos = position;
         vAnimMode = aBirth.y;
         vInkProgress = 1.0;
+        vSproutAlpha = 1.0;
         vLocalOffset = position - aAnchor;
 
-        if (aBirth.y > 0.5 && aBirth.y < 1.5) {
+        if (aBirth.y > 3.5) {
+          // S6 落块 0.50s 后生活小物破土长出（mode=4 刚性小物，mode=5 长出后接续微风摆动）
+          float dt = uTime - aBirth.x;
+          if (dt < 0.0) {
+            pos = aAnchor;
+            vSproutAlpha = 0.0;
+          } else {
+            float s = evalSproutScale(dt);
+            vec3 rel = pos - aAnchor;
+            pos = aAnchor + rel * s;
+            vSproutAlpha = clamp(dt / 0.10, 0.0, 1.0);
+            vInkProgress = clamp(dt / 0.22, 0.0, 1.0);
+            if (aBirth.y > 4.5 && dt > 0.24) {
+              float swayMix = smoothstep(0.24, 0.42, dt);
+              float hang = max(0.0, aAnchor.y - pos.y);
+              float phase = aAnchor.x * 2.3 + aAnchor.z * 1.7;
+              float amp = (0.042 + clamp(uWindStrength, 0.0, 1.4) * 0.085) * (hang / 0.22) * swayMix;
+              float wave = sin(uTime * 2.15 + phase + pos.x * 1.9 + pos.z * 1.4)
+                + 0.32 * sin(uTime * 3.8 + phase * 1.7 + hang * 9.0);
+              float sway = wave * amp;
+              pos.x += uWindDir.x * sway;
+              pos.z += uWindDir.y * sway;
+              pos.y += abs(sway) * 0.14;
+            }
+          }
+        } else if (aBirth.y > 2.5) {
+          // S2 晾衣微风轻摆：锚点在竹竿顶挂线，越靠近衣摆越柔和飘动，0 额外 Draw Call
+          float hang = max(0.0, aAnchor.y - pos.y);
+          float phase = aBirth.x;
+          float amp = (0.042 + clamp(uWindStrength, 0.0, 1.4) * 0.085) * (hang / 0.22);
+          float wave = sin(uTime * 2.15 + phase + pos.x * 1.9 + pos.z * 1.4)
+            + 0.32 * sin(uTime * 3.8 + phase * 1.7 + hang * 9.0);
+          float sway = wave * amp;
+          pos.x += uWindDir.x * sway;
+          pos.z += uWindDir.y * sway;
+          pos.y += abs(sway) * 0.14;
+        } else if (aBirth.y > 1.5) {
+          // B6 邻居变形：0.15s 轻微挤压回弹（1.0 → 0.96 → 1.0）
+          float dt = clamp(uTime - aBirth.x, 0.0, 0.15);
+          float s = 1.0 - 0.04 * sin((dt / 0.15) * 3.14159265);
+          pos = aAnchor + (pos - aAnchor) * s;
+        } else if (aBirth.y > 0.5) {
           // B6 新块落墨：0.28s 弹性缩放（0.85 → 1.04 → 1.0），竖直滞后 0.03s
           float dt = max(0.0, uTime - aBirth.x);
           float sH = evalPlaceScale(dt);
@@ -162,11 +255,6 @@ function createMineralPigmentMaterial(
           pos = aAnchor + vec3(rel.x * sH, rel.y * sV, rel.z * sH);
           // 前 0.10s 线条先显（面内极淡绢白），随后 0.18s 由外向内染满本色
           vInkProgress = clamp((dt - 0.08) / 0.18, 0.0, 1.0);
-        } else if (aBirth.y > 1.5) {
-          // B6 邻居变形：0.15s 轻微挤压回弹（1.0 → 0.96 → 1.0）
-          float dt = clamp(uTime - aBirth.x, 0.0, 0.15);
-          float s = 1.0 - 0.04 * sin((dt / 0.15) * 3.14159265);
-          pos = aAnchor + (pos - aAnchor) * s;
         }
 
         vec4 wp = modelMatrix * vec4(pos, 1.0);
@@ -178,24 +266,37 @@ function createMineralPigmentMaterial(
 #endif
         vVertColor = aColor;
         vEmission = aEmission;
+        vMode = aMatInfo.x;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 uBaseColor;
       uniform vec3 uIndigoColor;
       uniform vec3 uInkColor;
       uniform float uCameraDist;
+      uniform float uTimeOfDay;
       uniform float uNightFactor;
-      uniform float uMode;
+      uniform float uWindowGlow;
+      uniform float uLanternGlow;
+      uniform float uRiverLanternGlow;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uSunIntensity;
+      uniform vec3 uSkyFillTop;
+      uniform vec3 uSkyFillBottom;
+      uniform vec3 uShoreWhite;
+      uniform float uWetness;
+      uniform vec4 uWindowFlash[4];
       uniform float uPlinthHeight;
       uniform float uLayerHeight;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vVertColor;
       varying float vEmission;
+      varying float vMode;
       varying float vInkProgress;
       varying float vAnimMode;
+      varying float vSproutAlpha;
       varying vec3 vLocalOffset;
       #include <common>
       #include <shadowmap_pars_fragment>
@@ -206,22 +307,98 @@ function createMineralPigmentMaterial(
         return fract((p.x + p.y) * p.z);
       }
 
+      // S4 平滑二维水晕噪点（用于青石板浅积水与润湿色差，无锯齿、无写实高光）
+      float wetWashNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash31(vec3(i, 7.1));
+        float b = hash31(vec3(i + vec2(1.0, 0.0), 7.1));
+        float c = hash31(vec3(i + vec2(0.0, 1.0), 7.1));
+        float d = hash31(vec3(i + vec2(1.0, 1.0), 7.1));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
+      vec3 linToSrgb(vec3 c) {
+        return pow(max(c, 0.0), vec3(1.0 / 2.2));
+      }
+
       void main() {
-        if (vEmission > 0.5 && uNightFactor < 0.02) discard;
-        vec3 baseCol = uBaseColor * vVertColor;
-        // 岸线留白与深水岸带：直接平涂不吃光照，不破坏国画留白
-        if (uMode > 6.5) {
-          float alpha = baseCol.r > 0.7 ? 0.92 : 0.42;
-          gl_FragColor = vec4(baseCol, alpha);
+        if (vSproutAlpha < 0.02) discard;
+        vec3 baseCol = vVertColor;
+        // S1 / C1 界画暖金灯火：窗灯按逐窗哈希阈值在暮色渐亮；檐灯与河灯仅暮/夜点亮
+        if (vEmission > 0.05) {
+          if (vEmission > 0.93) {
+            // 河灯：仅暮色后期与夜晚浮现，晨/午完全剔除
+            if (uRiverLanternGlow < 0.02) discard;
+            float glow = smoothstep(0.02, 0.85, uRiverLanternGlow);
+            vec3 paper = mix(vec3(0.90, 0.58, 0.24), vec3(1.00, 0.88, 0.54), glow);
+            vec3 Nl = normalize(vWorldNormal);
+            vec3 Vl = normalize(cameraPosition - vWorldPos);
+            float edge = 1.0 - abs(dot(Nl, Vl));
+            paper = mix(paper, vec3(0.74, 0.38, 0.14), smoothstep(0.42, 0.90, edge) * 0.42);
+            gl_FragColor = vec4(paper, 1.0);
+            return;
+          }
+          if (vEmission > 0.86) {
+            // 檐下灯笼：白昼为宋画素雅朱红灯衣（不受 opening 靛青叠色影响），暮/夜渐染暖金烛光
+            vec3 Nl = normalize(vWorldNormal);
+            if (!gl_FrontFacing) Nl = -Nl;
+            vec3 Vl = normalize(cameraPosition - vWorldPos);
+            float ndlL = max(dot(Nl, normalize(uSunDir)), 0.0);
+            float core = clamp(abs(dot(Nl, Vl)), 0.0, 1.0);
+            vec3 vermilionSilk = vec3(0.76, 0.25, 0.18) * (0.64 + 0.36 * ndlL) * mix(1.0, 0.45, uNightFactor);
+            float lg = smoothstep(0.02, 0.88, uLanternGlow);
+            vec3 warmBody = mix(vec3(0.90, 0.36, 0.16), vec3(1.00, 0.85, 0.48), 0.42 + core * 0.58);
+            gl_FragColor = vec4(mix(vermilionSilk, warmBody, lg), 1.0);
+            return;
+          } else {
+            // 窗/门/铺面内景窗纸：
+            // vEmission ∈ [0.45, 0.83] 为暮/夜常亮窗；vEmission ≈ 0.20 为常暗窗（仅 S6 邻窗迎新亮一下）
+            float winOn = 0.0;
+            if (vEmission > 0.35) {
+              winOn = smoothstep(vEmission - 0.05, vEmission + 0.07, uTimeOfDay) * smoothstep(0.01, 0.25, uWindowGlow);
+            }
+            float winFlash = 0.0;
+            for (int i = 0; i < 4; i++) {
+              vec4 wf = uWindowFlash[i];
+              if (wf.w > 0.005) {
+                float d = length(vWorldPos - wf.xyz);
+                float mask = 1.0 - smoothstep(0.55, 1.35, d);
+                winFlash = max(winFlash, wf.w * mask);
+              }
+            }
+            float effectiveOn = max(winOn, winFlash * 0.94);
+            if (effectiveOn < 0.01) discard;
+            float paneGrad = fract(max(vWorldPos.y - uPlinthHeight, 0.0) / max(uLayerHeight, 0.1));
+            vec3 goldCore = vec3(1.00, 0.87, 0.52);
+            vec3 amberWarm = vec3(0.92, 0.62, 0.26);
+            vec3 paneCol = mix(amberWarm, goldCore, smoothstep(0.14, 0.72, paneGrad));
+            paneCol = mix(paneCol, vec3(1.00, 0.95, 0.72), winFlash * 0.38);
+            float paperNoise = (hash31(floor(vWorldPos * 38.0)) - 0.5) * 0.05;
+            paneCol *= (1.0 + paperNoise);
+            vec3 darkGlass = vec3(0.10, 0.16, 0.21);
+            gl_FragColor = vec4(mix(darkGlass, paneCol, effectiveOn), 1.0);
+            return;
+          }
+        }
+
+        // 岸线留白与深水岸带：随时辰明暗收放，夜晚转为淡青月色细线
+        if (vMode > 6.5) {
+          float isWhite = step(0.7, baseCol.r);
+          vec3 shoreTint = linToSrgb(uShoreWhite);
+          vec3 shoreCol = mix(baseCol * mix(1.0, 0.46, uNightFactor), shoreTint, isWhite);
+          float alpha = isWhite > 0.5 ? mix(0.92, 0.62, uNightFactor) : mix(0.42, 0.50, uNightFactor);
+          gl_FragColor = vec4(shoreCol, alpha);
           return;
         }
 
         vec3 N = normalize(vWorldNormal);
         if (!gl_FrontFacing) N = -N;
         vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 L = normalize(vec3(0.52, 0.78, 0.35));
+        vec3 L = normalize(uSunDir);
 
-        // Warm directional sunlight against cool sky fill gives each face a clear light direction.
+        // Unified time-of-day directional light against cool/warm sky fill (perceptual sRGB space matching S0 baseline)
         float ndl = max(dot(N, L), 0.0);
 #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
         float shadowVisibility = getShadow(
@@ -235,43 +412,78 @@ function createMineralPigmentMaterial(
 #else
         float shadowVisibility = 1.0;
 #endif
+        vec3 skyTop = linToSrgb(uSkyFillTop);
+        vec3 skyBot = linToSrgb(uSkyFillBottom);
+        vec3 sunTint = linToSrgb(uSunColor);
         float hemi = smoothstep(-0.72, 0.82, N.y);
-        vec3 skyFill = mix(vec3(0.12, 0.19, 0.27), vec3(0.30, 0.38, 0.43), hemi);
-        vec3 groundBounce = vec3(0.14, 0.11, 0.08) * (1.0 - hemi) * 0.36;
-        vec3 warmSun = vec3(1.0, 0.78, 0.56);
-        vec3 col = baseCol * (skyFill + groundBounce + warmSun * ndl * 0.92 * shadowVisibility);
+        vec3 skyFill = mix(skyBot, skyTop, hemi) * mix(0.68, 0.82, uNightFactor);
+        vec3 groundBounce = vec3(0.16, 0.13, 0.10) * (1.0 - hemi) * 0.36 * mix(1.0, 0.28, uNightFactor);
+        vec3 sunDirect = sunTint * ndl * (0.98 * uSunIntensity) * shadowVisibility;
+        vec3 col = baseCol * (skyFill + groundBounce + sunDirect);
+        // 夜景微抬黛瓦/灰墙暗部层次，保证月夜建筑形体可读不死黑
+        if (uNightFactor > 0.05) {
+          vec3 moonLift = vec3(0.055, 0.085, 0.115) * uNightFactor * (0.45 + 0.55 * hemi);
+          col += moonLift * (vMode < 1.5 ? 1.15 : 0.72);
+        }
         float lit = smoothstep(0.12, 0.72, ndl);
         vec3 halfVector = normalize(L + V);
         float roofSpecular = pow(max(dot(N, halfVector), 0.0), 30.0);
-        col += warmSun * roofSpecular * shadowVisibility * (uMode > 0.5 && uMode < 1.5 ? 0.12 : 0.025);
+        // S4 / C1 约束：雨后发湿严禁写实塑料高光，湿润时进一步收敛高光而以矿物墨色晕染表达
+        float drySpecGate = 1.0 - clamp(uWetness, 0.0, 1.0) * 0.88;
+        col += sunTint * roofSpecular * shadowVisibility * uSunIntensity * drySpecGate * (vMode > 0.5 && vMode < 1.5 ? 0.13 : 0.025);
 
-        // 2) 工笔晕染（06 第 3.3 / 3.6 节）
-        if (uMode > 0.5 && uMode < 1.5) {
-          // 屋面：屋脊处最深，向檐口渐浅 22%
+        // 2) 工笔晕染（06 第 3.3 / 3.6 节 + S4 雨后青石板 C1 发湿晕染）
+        float wet = clamp(uWetness, 0.0, 1.0);
+        if (vMode > 0.5 && vMode < 1.5) {
+          // 屋面：屋脊处最深，向檐口渐浅 22%；雨润时黛瓦/青瓦吸水略显深沉润泽
           float localRoofY = fract((max(vWorldPos.y - uPlinthHeight, 0.0)) / uLayerHeight);
           float eaveLighten = smoothstep(0.55, 0.02, localRoofY) * 0.20;
           col = mix(col, col * 1.24 + vec3(0.03), eaveLighten);
-        } else if (uMode > 1.5 && uMode < 2.5) {
-          // 台基侧面：水线处花青加深 18%
-          float isSide = 1.0 - smoothstep(0.55, 0.85, N.y);
-          float wetBand = (1.0 - smoothstep(0.0, 0.16, vWorldPos.y)) * isSide;
-          col = mix(col, uIndigoColor, wetBand * 0.20);
-        } else if (uMode > 2.5 && uMode < 5.5) {
-          // 墙面：墙顶檐下 0.15 花青色带（14%），中段本色，墙根再略深 8%
+          if (wet > 0.01) {
+            col = mix(col, col * vec3(0.84, 0.88, 0.92), wet * 0.52);
+          }
+        } else if (vMode > 1.5 && vMode < 2.5) {
+          // 台基侧面：水线处花青加深 18%（雨天潮痕略上延）
+          float isTop = smoothstep(0.6, 0.85, N.y);
+          float isSide = 1.0 - isTop;
+          float wetBand = (1.0 - smoothstep(0.0, 0.16 + wet * 0.06, vWorldPos.y)) * isSide;
+          col = mix(col, uIndigoColor, wetBand * (0.20 + wet * 0.14));
+
+          // S4 / C1 雨后青石板发湿：逐块石板深浅吸墨 + 有机浅积水天光/暮灯淡染（绝无镜面高光）
+          if (wet > 0.01 && isTop > 0.05) {
+            float rowIdx = floor(vWorldPos.z / 0.36);
+            float colIdx = floor((vWorldPos.x + mod(rowIdx, 2.0) * 0.18) / 0.36);
+            float slabVar = hash31(vec3(colIdx, rowIdx, 19.3));
+            float washA = wetWashNoise(vWorldPos.xz * 1.35 + vec2(3.1, -1.7));
+            float washB = wetWashNoise(vWorldPos.xz * 2.9 - vec2(2.4, 5.2));
+            float dampPatch = clamp(washA * 0.65 + washB * 0.35 + (slabVar - 0.5) * 0.28, 0.0, 1.0);
+            float wetSlate = wet * isTop;
+            // 1) 青石吸水沉色：向花青石黛深沉 22%..34%，形成一块一块干湿不均的手绘石板层次
+            vec3 dampTone = col * mix(vec3(0.78, 0.83, 0.88), vec3(0.60, 0.68, 0.76), dampPatch);
+            col = mix(col, dampTone, wetSlate * 0.78);
+            // 2) 浅积水淡染：低洼处浮出柔和天青绢色水渍（暮夜微映克制暖金晕染，C1 画法）
+            float puddle = smoothstep(0.54, 0.82, washA * 0.72 + washB * 0.28) * smoothstep(0.18, 0.85, wetSlate);
+            vec3 daySkyWash = mix(skyTop, linToSrgb(uShoreWhite), 0.30) * 0.88;
+            vec3 warmDampWash = vec3(0.78, 0.60, 0.36);
+            vec3 puddleTint = mix(daySkyWash, warmDampWash, uLanternGlow * 0.34);
+            col = mix(col, puddleTint, puddle * 0.38);
+          }
+        } else if (vMode > 2.5 && vMode < 5.5) {
+          // 墙面：墙顶檐下 0.15 花青色带（14%），中段本色，墙根再略深（雨后墙根微潮）
           float relY = max(vWorldPos.y - uPlinthHeight, 0.0);
           float fY = fract(relY / uLayerHeight);
           float underEaveBand = smoothstep(0.80, 0.98, fY);
-          float wallBaseBand = 1.0 - smoothstep(0.0, 0.14, fY);
+          float wallBaseBand = 1.0 - smoothstep(0.0, 0.14 + wet * 0.08, fY);
           col = mix(col, uIndigoColor, underEaveBand * 0.14);
-          col = mix(col, uIndigoColor, wallBaseBand * 0.08);
-        } else if (uMode > 5.5 && uMode < 6.5) {
+          col = mix(col, uIndigoColor, wallBaseBand * (0.08 + wet * 0.10));
+        } else if (vMode > 5.5 && vMode < 6.5) {
           // 泥金（gold）：唯一带极轻视角流光（06 第 3.3 / 3.7 节）
           float rim = pow(1.0 - max(0.0, abs(dot(N, V))), 2.2);
           col = mix(col, vec3(0.95, 0.84, 0.52), rim * 0.35 + lit * 0.15);
         }
 
         // Fine hand-laid brickwork stays subtle on lime plaster and stronger on exposed masonry.
-        if (uMode > 2.5 && uMode < 4.5) {
+        if (vMode > 2.5 && vMode < 4.5) {
           vec2 wallPos = abs(N.x) > abs(N.z) ? vWorldPos.zy : vWorldPos.xy;
           float row = floor(wallPos.y / 0.12);
           float bx = (wallPos.x + mod(row, 2.0) * 0.12) / 0.24;
@@ -283,11 +495,11 @@ function createMineralPigmentMaterial(
           float horizontalJoint =
             1.0 - smoothstep(0.0, seamWidthY, abs(fract(by + 0.5) - 0.5));
           float joint = max(verticalJoint, horizontalJoint);
-          float brickTone = hash31(vec3(floor(wallPos.x / 0.24), row, uMode)) - 0.5;
-          float masonryAmount = uMode > 3.5 ? 0.20 : 0.09;
+          float brickTone = hash31(vec3(floor(wallPos.x / 0.24), row, vMode)) - 0.5;
+          float masonryAmount = vMode > 3.5 ? 0.20 : 0.09;
           float brickRelief = (0.5 - fract(by)) * 0.10 + (0.5 - fract(bx)) * 0.025;
           col *= 1.0 + brickTone * masonryAmount + brickRelief;
-          col = mix(col, col * vec3(0.68, 0.75, 0.82), joint * (uMode > 3.5 ? 0.26 : 0.16));
+          col = mix(col, col * vec3(0.68, 0.75, 0.82), joint * (vMode > 3.5 ? 0.26 : 0.16));
         }
 
         // 3) 矿物颜料颗粒（贴在物体世界坐标表面，±3% 微明度噪点）
@@ -298,7 +510,7 @@ function createMineralPigmentMaterial(
         float detailFade = 1.0 - smoothstep(14.0, 23.0, uCameraDist);
         if (detailFade > 0.005) {
           float detailMask = 0.0;
-          if (uMode > 0.5 && uMode < 1.5) {
+          if (vMode > 0.5 && vMode < 1.5) {
             // Clay tile ribs with staggered cross-courses.
             float upMask = smoothstep(0.25, 0.55, abs(N.y));
             vec2 slopeHoriz = N.xz;
@@ -320,18 +532,19 @@ function createMineralPigmentMaterial(
               abs(fract(tileEnd + 0.5) - 0.5)
             );
             detailMask = max(lineA * 0.62, max(courseLine * 0.72, endLine * 0.38)) * upMask;
-          } else if (uMode > 1.5 && uMode < 2.5) {
-            // 台基顶面错缝石板 + 侧面横向条石线
+          } else if (vMode > 1.5 && vMode < 2.5) {
+            // 台基顶面错缝石板 + 侧面横向条石线（雨润时石缝润墨加深）
             float isTop = smoothstep(0.6, 0.85, N.y);
             float rowIdx = floor(vWorldPos.z / 0.36);
             float px = (vWorldPos.x + mod(rowIdx, 2.0) * 0.18) / 0.36;
             float pz = vWorldPos.z / 0.36;
-            float lx = 1.0 - smoothstep(0.0, max(fwidth(px), 0.001) * 0.85, abs(fract(px - 0.5) - 0.5));
-            float lz = 1.0 - smoothstep(0.0, max(fwidth(pz), 0.001) * 0.85, abs(fract(pz - 0.5) - 0.5));
+            float seamGain = 0.85 + wet * 0.32;
+            float lx = 1.0 - smoothstep(0.0, max(fwidth(px), 0.001) * seamGain, abs(fract(px - 0.5) - 0.5));
+            float lz = 1.0 - smoothstep(0.0, max(fwidth(pz), 0.001) * seamGain, abs(fract(pz - 0.5) - 0.5));
             float sy = vWorldPos.y / 0.14;
             float sideLine = (1.0 - smoothstep(0.0, max(fwidth(sy), 0.001) * 0.85, abs(fract(sy - 0.5) - 0.5))) * (1.0 - isTop) * 0.7;
-            detailMask = max(max(lx, lz) * isTop, sideLine);
-          } else if (uMode > 2.5 && uMode < 3.5) {
+            detailMask = max(max(lx, lz) * isTop * (1.0 + wet * 0.28), sideLine);
+          } else if (vMode > 2.5 && vMode < 3.5) {
             // 粉墙（fen）：平涂不画砖缝，只在墙根加两三道短促横向淡墨线
             float relY = max(vWorldPos.y - uPlinthHeight, 0.0);
             float fY = fract(relY / uLayerHeight);
@@ -339,9 +552,9 @@ function createMineralPigmentMaterial(
             float ly = relY / 0.045;
             float hl = 1.0 - smoothstep(0.0, max(fwidth(ly), 0.001) * 0.9, abs(fract(ly - 0.5) - 0.5));
             detailMask = hl * baseZone * 0.55;
-          } else if (uMode > 3.5 && uMode < 4.5) {
+          } else if (vMode > 3.5 && vMode < 4.5) {
             detailMask = 0.0;
-          } else if (uMode > 4.5 && uMode < 5.5) {
+          } else if (vMode > 4.5 && vMode < 5.5) {
             // 木楼墙（mu）：竖向板缝线，间距 0.12
             float wx = (vWorldPos.x + vWorldPos.z) / 0.12;
             float lx = 1.0 - smoothstep(0.0, max(fwidth(wx), 0.001) * 0.85, abs(fract(wx - 0.5) - 0.5));
@@ -358,7 +571,13 @@ function createMineralPigmentMaterial(
           col = mix(washTint, col, washMask);
         }
 
-        col += vec3(1.0, 0.42, 0.16) * vEmission * uNightFactor * 1.35;
+        // 夜景极轻月色描金轮廓（仅深暮与夜在屋面/高墙掠射角呈现，克制不炫目）
+        if (uNightFactor > 0.35 && vMode > 0.5 && vMode < 5.5) {
+          float nightRim = pow(1.0 - max(0.0, abs(dot(N, V))), 3.2);
+          float nightAmt = smoothstep(0.35, 1.0, uNightFactor);
+          col += vec3(0.56, 0.58, 0.46) * nightRim * nightAmt * (vMode < 1.5 ? 0.16 : 0.09);
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -379,6 +598,7 @@ class GeometryBucket {
   private emissionBuf: Float32Array;
   private anchorBuf: Float32Array;
   private birthBuf: Float32Array;
+  private matInfoBuf: Float32Array;
   private idxBuf: Uint32Array;
   private vertexCount = 0;
   private indexCount = 0;
@@ -386,6 +606,8 @@ class GeometryBucket {
   private curG = 1;
   private curB = 1;
   private curEmission = 0;
+  private curMode = 0;
+  private curCategoryId = 1;
   private curAx = 0;
   private curAy = 0;
   private curAz = 0;
@@ -399,7 +621,13 @@ class GeometryBucket {
     this.emissionBuf = new Float32Array(initialVerts);
     this.anchorBuf = new Float32Array(initialVerts * 3);
     this.birthBuf = new Float32Array(initialVerts * 2);
+    this.matInfoBuf = new Float32Array(initialVerts * 2);
     this.idxBuf = new Uint32Array(initialIndices);
+  }
+
+  setMaterialInfo(mode: number, categoryId: number): void {
+    this.curMode = mode;
+    this.curCategoryId = categoryId;
   }
 
   /** F3：设置当前写入顶点的颜料 RGB（线性空间），实现 12 套色单批次零开销着色 */
@@ -417,11 +645,27 @@ class GeometryBucket {
     d: Vec3,
     normal: Vec3,
     baseColor: string,
+    emissionValue = 0.6,
   ): void {
     const r = this.curR, g = this.curG, blue = this.curB, emission = this.curEmission;
     this.setHexColor(baseColor);
-    this.curEmission = 1;
-    this.addQuad(a, b, c, d, normal);
+    this.curEmission = emissionValue;
+    // 确保绕序严格朝向 normal（防止 FrontSide 外墙背面剔除导致窗光仅现于倒影）
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const acx = c.x - a.x;
+    const acy = c.y - a.y;
+    const acz = c.z - a.z;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const dot = nx * normal.x + ny * normal.y + nz * normal.z;
+    if (dot >= 0) {
+      this.addQuad(a, b, c, d, normal);
+    } else {
+      this.addQuad(a, d, c, b, normal);
+    }
     this.curR = r;
     this.curG = g;
     this.curB = blue;
@@ -437,10 +681,11 @@ class GeometryBucket {
     halfH: number,
     halfD: number,
     baseColor: string,
+    emissionValue = 0.96,
   ): void {
     const r = this.curR, g = this.curG, blue = this.curB, emission = this.curEmission;
     this.setHexColor(baseColor);
-    this.curEmission = 1;
+    this.curEmission = emissionValue;
     this.addOrientedBox(center, right, up, forward, halfW, halfH, halfD);
     this.curR = r;
     this.curG = g;
@@ -465,6 +710,24 @@ class GeometryBucket {
     this.curAnimMode = entry.mode;
   }
 
+  /** S2：设置当前写入顶点的微风摆动挂点（mode = 3，aAnchor 为竿顶，aBirth.x 为相位） */
+  setWindSway(anchor: Vec3, phase: number): void {
+    this.curAx = anchor.x;
+    this.curAy = anchor.y;
+    this.curAz = anchor.z;
+    this.curBirthTime = phase;
+    this.curAnimMode = 3;
+  }
+
+  /** S6：设置当前写入顶点的 0.50s 延迟萌发挂点（mode = 4 刚性长出，mode = 5 长出后接续微风摆动） */
+  setPropSprout(anchor: Vec3, sproutStartTime: number, swayAfter = false): void {
+    this.curAx = anchor.x;
+    this.curAy = anchor.y;
+    this.curAz = anchor.z;
+    this.curBirthTime = sproutStartTime;
+    this.curAnimMode = swayAfter ? 5 : 4;
+  }
+
   private writeAnimForRange(startVert: number, count: number): void {
     if (this.curAnimMode === 0) return;
     const anc = this.anchorBuf;
@@ -482,6 +745,57 @@ class GeometryBucket {
 
   private writeEmissionForRange(startVert: number, count: number): void {
     this.emissionBuf.fill(this.curEmission, startVert, startVert + count);
+    const matInfo = this.matInfoBuf;
+    const mode = this.curMode;
+    const cat = this.curCategoryId;
+    for (let i = 0; i < count; i++) {
+      const o2 = (startVert + i) * 2;
+      matInfo[o2] = mode;
+      matInfo[o2 + 1] = cat;
+    }
+  }
+
+  /** 将另一个桶的顶点与索引合并到当前桶，可选叠乘固定底色（零额外对象分配） */
+  appendFrom(src: GeometryBucket, tintHex?: number): void {
+    if (src.indexCount === 0) return;
+    this.ensureVerts(src.vertexCount);
+    this.ensureIndices(src.indexCount);
+    const vBase = this.vertexCount;
+    const vCount = src.vertexCount;
+    this.posBuf.set(src.posBuf.subarray(0, vCount * 3), vBase * 3);
+    this.normBuf.set(src.normBuf.subarray(0, vCount * 3), vBase * 3);
+    this.emissionBuf.set(src.emissionBuf.subarray(0, vCount), vBase);
+    this.anchorBuf.set(src.anchorBuf.subarray(0, vCount * 3), vBase * 3);
+    this.birthBuf.set(src.birthBuf.subarray(0, vCount * 2), vBase * 2);
+    this.matInfoBuf.set(src.matInfoBuf.subarray(0, vCount * 2), vBase * 2);
+
+    if (tintHex !== undefined && tintHex !== 0xffffff) {
+      _scratchColor.setHex(tintHex);
+      const tr = _scratchColor.r;
+      const tg = _scratchColor.g;
+      const tb = _scratchColor.b;
+      const dstCol = this.colorBuf;
+      const srcCol = src.colorBuf;
+      let d = vBase * 3;
+      const end = vCount * 3;
+      for (let s = 0; s < end; s += 3, d += 3) {
+        dstCol[d] = srcCol[s] * tr;
+        dstCol[d + 1] = srcCol[s + 1] * tg;
+        dstCol[d + 2] = srcCol[s + 2] * tb;
+      }
+    } else {
+      this.colorBuf.set(src.colorBuf.subarray(0, vCount * 3), vBase * 3);
+    }
+
+    const dstIdx = this.idxBuf;
+    const srcIdx = src.idxBuf;
+    const iBase = this.indexCount;
+    const iCount = src.indexCount;
+    for (let i = 0; i < iCount; i++) {
+      dstIdx[iBase + i] = srcIdx[i] + vBase;
+    }
+    this.vertexCount += vCount;
+    this.indexCount += iCount;
   }
 
   private ensureVerts(extra: number): void {
@@ -508,6 +822,9 @@ class GeometryBucket {
     const nextBir = new Float32Array(nextCap * 2);
     nextBir.set(this.birthBuf);
     this.birthBuf = nextBir;
+    const nextMatInfo = new Float32Array(nextCap * 2);
+    nextMatInfo.set(this.matInfoBuf);
+    this.matInfoBuf = nextMatInfo;
   }
 
   private ensureIndices(extra: number): void {
@@ -830,6 +1147,10 @@ class GeometryBucket {
       'aBirth',
       new THREE.BufferAttribute(this.birthBuf.subarray(0, this.vertexCount * 2), 2),
     );
+    geom.setAttribute(
+      'aMatInfo',
+      new THREE.BufferAttribute(this.matInfoBuf.subarray(0, this.vertexCount * 2), 2),
+    );
     geom.setIndex(new THREE.BufferAttribute(this.idxBuf.subarray(0, this.indexCount), 1));
     geom.computeBoundingSphere();
     return geom;
@@ -838,13 +1159,104 @@ class GeometryBucket {
 
 const UP: Vec3 = { x: 0, y: 1, z: 0 };
 
-function shouldLightWindow(wall: WallSegment, offset: number): boolean {
+function deterministicOpeningHash(wall: WallSegment, salt: number): number {
   let hash = Math.imul(wall.id + 1, 0x45d9f3b);
-  hash ^= Math.round(offset * 1000);
+  hash ^= Math.imul(wall.massId + 17, 0x27d4eb2d);
+  hash ^= Math.imul(wall.level + 3, 0x165667b1);
+  hash ^= Math.imul(Math.round((wall.a.x + wall.b.z) * 100), 0x85ebca6b);
+  hash ^= Math.round(salt * 1000);
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
   hash ^= hash >>> 16;
-  return (hash >>> 0) / 0x100000000 < 0.42;
+  return (hash >>> 0) / 0x100000000;
+}
+
+/**
+ * S1 暮色逐窗点亮确定性阈值：
+ * 约 72% 窗口在暮色区间 [0.45, 0.83] 内错峰逐盏亮起，其余 28% 保持暗窗，形成归家灯火层次。
+ */
+function windowLightThreshold(wall: WallSegment, offset: number): number | null {
+  const h = deterministicOpeningHash(wall, offset);
+  if (h >= 0.72) return null;
+  const normalized = h / 0.72;
+  return 0.45 + normalized * 0.38;
+}
+
+/** S2 檐角/凹角/门楣灯笼：自挂点 hangPos 向下自然垂悬，白昼朱红素衣，暮/夜渐染暖金 */
+function addEaveLantern(
+  hangPos: Vec3,
+  right: Vec3,
+  outward: Vec3,
+  woodBucket: GeometryBucket,
+  openingBucket: GeometryBucket,
+  scale = 1,
+): void {
+  const s = scale;
+  // 细漆木悬杆（上端轻抵檐底 hangPos.y + 0.015，向下垂悬灯身，绝不刺穿檐角）
+  woodBucket.setHexColor('#2E2622');
+  woodBucket.addOrientedBox(
+    { x: hangPos.x, y: hangPos.y - 0.014 * s, z: hangPos.z },
+    right,
+    UP,
+    outward,
+    0.007 * s,
+    0.03 * s,
+    0.007 * s,
+  );
+  // 上下黑漆灯盖
+  woodBucket.addOrientedBox(
+    { x: hangPos.x, y: hangPos.y - 0.05 * s, z: hangPos.z },
+    right,
+    UP,
+    outward,
+    0.025 * s,
+    0.007 * s,
+    0.025 * s,
+  );
+  woodBucket.addOrientedBox(
+    { x: hangPos.x, y: hangPos.y - 0.142 * s, z: hangPos.z },
+    right,
+    UP,
+    outward,
+    0.022 * s,
+    0.007 * s,
+    0.022 * s,
+  );
+  // 灯底细朱红流苏
+  woodBucket.setHexColor('#9E3B2B');
+  woodBucket.addOrientedBox(
+    { x: hangPos.x, y: hangPos.y - 0.168 * s, z: hangPos.z },
+    right,
+    UP,
+    outward,
+    0.008 * s,
+    0.02 * s,
+    0.008 * s,
+  );
+  // 鼓腹江南灯笼衣（上下微收 + 中腰略宽，aEmission = 0.90 -> 暮/夜暖金点亮）
+  const bodyY = hangPos.y - 0.096 * s;
+  openingBucket.addEmissiveBox(
+    { x: hangPos.x, y: bodyY, z: hangPos.z },
+    right,
+    UP,
+    outward,
+    0.032 * s,
+    0.04 * s,
+    0.032 * s,
+    '#C44832',
+    0.9,
+  );
+  openingBucket.addEmissiveBox(
+    { x: hangPos.x, y: bodyY, z: hangPos.z },
+    right,
+    UP,
+    outward,
+    0.038 * s,
+    0.024 * s,
+    0.038 * s,
+    '#CC5036',
+    0.9,
+  );
 }
 
 function projectPointToSegmentXZ(p: Vec3, a: Vec3, b: Vec3): Vec3 {
@@ -1419,11 +1831,12 @@ function buildWallGeometry(
         winH * 0.5,
         0.014,
       );
-      if (shouldLightWindow(wall, off)) {
+      const lightThreshold = windowLightThreshold(wall, off) ?? 0.2;
+      {
         const paneCenter: Vec3 = {
-          x: cx + outward.x * 0.015,
+          x: cx + outward.x * 0.0165,
           y: winY,
-          z: cz + outward.z * 0.015,
+          z: cz + outward.z * 0.0165,
         };
         const paneHalfW = winW * 0.5 - frameT * 0.8;
         const paneHalfH = winH * 0.5 - frameT * 0.8;
@@ -1454,6 +1867,7 @@ function buildWallGeometry(
           rightBottom,
           outward,
           '#6B4A35',
+          lightThreshold,
         );
       }
       // 四周窗框 + 十字窗棂（竖中棂 + 横中棂）
@@ -1518,6 +1932,23 @@ function buildWallGeometry(
       doorH * 0.5,
       0.016,
     );
+    const doorLightThreshold = windowLightThreshold(wall, 7.1) ?? 0.2;
+    {
+      const pCx = surfX + outward.x * 0.017;
+      const pCz = surfZ + outward.z * 0.017;
+      const hw = doorW * 0.42;
+      const hh = doorH * 0.44;
+      openingBucket.addEmissiveQuad(
+        { x: pCx - right.x * hw, y: doorY - hh, z: pCz - right.z * hw },
+        { x: pCx - right.x * hw, y: doorY + hh, z: pCz - right.z * hw },
+        { x: pCx + right.x * hw, y: doorY + hh, z: pCz + right.z * hw },
+        { x: pCx + right.x * hw, y: doorY - hh, z: pCz + right.z * hw },
+        outward,
+        '#6B4A35',
+        doorLightThreshold,
+      );
+    }
+    // 门楣侧灯笼统一交由 evaluateLifeProps -> eave_lantern 管理（严格数量封顶与间距控制）
     // 门框上楣与两侧门柱
     woodBucket.addOrientedBox(
       { x: surfX + outward.x * 0.014, y: baseY + doorH, z: surfZ + outward.z * 0.014 },
@@ -1573,6 +2004,24 @@ function buildWallGeometry(
       shopH * 0.5,
       0.016,
     );
+    const shopLightRaw = windowLightThreshold(wall, 11.3);
+    const shopLightThreshold = shopLightRaw !== null ? Math.min(shopLightRaw, 0.68) : 0.2;
+    {
+      const pCx = surfX + outward.x * 0.017;
+      const pCz = surfZ + outward.z * 0.017;
+      const hw = shopW * 0.47;
+      const hh = shopH * 0.45;
+      openingBucket.addEmissiveQuad(
+        { x: pCx - right.x * hw, y: shopY - hh, z: pCz - right.z * hw },
+        { x: pCx - right.x * hw, y: shopY + hh, z: pCz - right.z * hw },
+        { x: pCx + right.x * hw, y: shopY + hh, z: pCz + right.z * hw },
+        { x: pCx + right.x * hw, y: shopY - hh, z: pCz + right.z * hw },
+        outward,
+        '#6B4A35',
+        shopLightThreshold,
+      );
+    }
+    // 铺面灯笼统一交由 evaluateLifeProps -> eave_lantern 管理（严格数量封顶与间距控制）
     // 铺面横楣与三根木格栅立柱
     woodBucket.addOrientedBox(
       { x: surfX + outward.x * 0.016, y: baseY + shopH, z: surfZ + outward.z * 0.016 },
@@ -1602,8 +2051,9 @@ function buildWallGeometry(
     // R8 美人靠：落地窗洞 + 向外挑出木廊台与栏杆 + 底部斜托
     const balW = Math.min(len * 0.76, 0.72);
     const winH = wall.height * 0.66;
+    const balWinY = baseY + winH * 0.5 + 0.05;
     openingBucket.addOrientedBox(
-      { x: surfX, y: baseY + winH * 0.5 + 0.05, z: surfZ },
+      { x: surfX, y: balWinY, z: surfZ },
       right,
       UP,
       outward,
@@ -1611,6 +2061,41 @@ function buildWallGeometry(
       winH * 0.46,
       0.015,
     );
+    const balLightThreshold = windowLightThreshold(wall, 17.9);
+    if (balLightThreshold !== null) {
+      const pCx = surfX + outward.x * 0.016;
+      const pCz = surfZ + outward.z * 0.016;
+      const hw = balW * 0.41;
+      const hh = winH * 0.42;
+      openingBucket.addEmissiveQuad(
+        { x: pCx - right.x * hw, y: balWinY - hh, z: pCz - right.z * hw },
+        { x: pCx - right.x * hw, y: balWinY + hh, z: pCz - right.z * hw },
+        { x: pCx + right.x * hw, y: balWinY + hh, z: pCz + right.z * hw },
+        { x: pCx + right.x * hw, y: balWinY - hh, z: pCz + right.z * hw },
+        outward,
+        '#6B4A35',
+        balLightThreshold,
+      );
+      // 美人靠落地窗竖横窗棂（确保 C1 墨线窗格清晰盖在暖金窗纸前）
+      woodBucket.addOrientedBox(
+        { x: surfX + outward.x * 0.018, y: balWinY, z: surfZ + outward.z * 0.018 },
+        right,
+        UP,
+        outward,
+        balW * 0.43,
+        0.01,
+        0.01,
+      );
+      woodBucket.addOrientedBox(
+        { x: surfX + outward.x * 0.018, y: balWinY, z: surfZ + outward.z * 0.018 },
+        right,
+        UP,
+        outward,
+        0.01,
+        winH * 0.45,
+        0.01,
+      );
+    }
     const outDist = 0.18;
     // 挑出木底板
     woodBucket.addOrientedBox(
@@ -2533,42 +3018,77 @@ function buildFeatureGeometry(
   }
 }
 
-function buildRiverLanternGeometry(
+/**
+ * S2 屋顶烟囱几何（严格绑定 R19 Anchor(kind='chimney')，嵌入坡屋面杜绝悬空）：
+ * 粉墙砖身 + 黛青砖腰线 + 双坡小瓦帽 + 烟道暗口，写入 woodBucket（mode=0 纯净矿物设色，0 额外 Draw Call）。
+ */
+function buildChimneyGeometry(
   skeleton: Skeleton,
-  grid: IrregularQuadGrid,
+  propBucket: GeometryBucket,
   openingBucket: GeometryBucket,
 ): void {
-  if (!skeleton.walls.some((wall) => wall.opening === 'window') || skeleton.openWater.length === 0) {
-    return;
-  }
-
-  const count = Math.min(4, skeleton.openWater.length);
   const right: Vec3 = { x: 1, y: 0, z: 0 };
   const forward: Vec3 = { x: 0, y: 0, z: 1 };
-  for (let i = 0; i < count; i++) {
-    const waterIndex = Math.floor(((i + 0.5) * skeleton.openWater.length) / count);
-    const quad = grid.quads[skeleton.openWater[waterIndex]];
-    if (!quad) continue;
-
-    openingBucket.addEmissiveBox(
-      { x: quad.center.x, y: 0.075, z: quad.center.z },
+  for (const a of skeleton.anchors) {
+    if (a.kind !== 'chimney') continue;
+    const x = a.pos.x;
+    const y = a.pos.y;
+    const z = a.pos.z;
+    // 烟囱砖身自坡面内部向上升出至 y + 0.14，确保任意坡度均无缝扎根
+    propBucket.setHexColor('#EAE2D3');
+    propBucket.addOrientedBox(
+      { x, y: y - 0.09, z },
       right,
       UP,
       forward,
-      0.055,
-      0.038,
-      0.055,
-      '#6B4A35',
+      0.088,
+      0.23,
+      0.088,
     );
-    openingBucket.addEmissiveBox(
-      { x: quad.center.x, y: 0.12, z: quad.center.z },
+    // 顶部青砖线脚与小瓦檐帽
+    propBucket.setHexColor('#42535D');
+    propBucket.addOrientedBox(
+      { x, y: y + 0.135, z },
       right,
       UP,
       forward,
-      0.07,
+      0.106,
+      0.018,
+      0.106,
+    );
+    propBucket.setHexColor('#32414A');
+    propBucket.addOrientedBox(
+      { x, y: y + 0.188, z },
+      right,
+      UP,
+      forward,
+      0.118,
+      0.016,
+      0.118,
+    );
+    // 两侧小瓦帽短支墩与烟道暗口
+    for (const sx of [-0.072, 0.072]) {
+      for (const sz of [-0.072, 0.072]) {
+        propBucket.addOrientedBox(
+          { x: x + sx, y: y + 0.162, z: z + sz },
+          right,
+          UP,
+          forward,
+          0.014,
+          0.016,
+          0.014,
+        );
+      }
+    }
+    openingBucket.setHexColor('#242A2E');
+    openingBucket.addOrientedBox(
+      { x, y: y + 0.158, z },
+      right,
+      UP,
+      forward,
+      0.052,
       0.012,
-      0.07,
-      '#6B4A35',
+      0.052,
     );
   }
 }
@@ -2583,6 +3103,7 @@ export function buildMiniatureLook(
   grid: IrregularQuadGrid,
   cellAnims?: ReadonlyMap<string, CellAnimEntry>,
   seed = 20260417,
+  options?: MiniatureLookOptions,
 ): MiniatureLookHandle {
   const group = new THREE.Group();
   group.name = `miniature-skeleton-rev-${skeleton.revision}`;
@@ -2605,6 +3126,17 @@ export function buildMiniatureLook(
     shore_white: new GeometryBucket(256, 384),
     shore_deep: new GeometryBucket(256, 384),
   };
+  buckets.plinth.setMaterialInfo(2, 1);
+  buckets.wall_ink.setMaterialInfo(3, 2);
+  buckets.wall_wood.setMaterialInfo(5, 3);
+  buckets.wall_slate.setMaterialInfo(4, 4);
+  buckets.roof.setMaterialInfo(1, 5);
+  buckets.wood.setMaterialInfo(0, 6);
+  buckets.opening.setMaterialInfo(0, 7);
+  buckets.water_accent.setMaterialInfo(0, 8);
+  buckets.gold.setMaterialInfo(6, 9);
+  buckets.shore_white.setMaterialInfo(7, 0);
+  buckets.shore_deep.setMaterialInfo(7, 0);
   buckets.water_accent.setHexColor('#5E9E8A');
 
   const allBuckets = Object.values(buckets);
@@ -2804,8 +3336,9 @@ export function buildMiniatureLook(
     }
   }
 
-  // 7. B8 生活细节（docs/05 第 4.6 节，宋代青绿界画颜料着色，全部进入现有合并桶、0 新增 Draw Calls）
-  const lifeProps = evaluateLifeProps(skeleton, seed);
+  // 7. B8/S2/S6 生活自生细节与屋顶烟囱（全部进入既有合并桶，0 新增 Draw Calls）
+  buildChimneyGeometry(skeleton, buckets.wood, buckets.opening);
+  const lifeProps = options?.lifeProps ? [...options.lifeProps] : evaluateLifeProps(skeleton, seed);
   buildLifePropsGeometry(
     lifeProps,
     buckets.plinth,
@@ -2814,50 +3347,104 @@ export function buildMiniatureLook(
     buckets.wall_ink,
     buckets.opening,
     buckets.water_accent,
+    options?.propSprouts,
   );
-  buildRiverLanternGeometry(skeleton, grid, buckets.opening);
-
-  // F2/F3 宋代工笔界画矿物颜料色板（wall/roof/wood 由逐顶点 aColor 驱动 12 套三色联动，其余为固定颜料色）
-  const materialSpecs: Array<{
-    key: keyof typeof buckets;
-    categoryId: number;
-    color: number;
-    doubleSide?: boolean;
-    skipGBuffer?: boolean;
-  }> = [
-    { key: 'plinth', categoryId: 1, color: 0xb8c0bc },
-    { key: 'wall_ink', categoryId: 2, color: 0xffffff }, // 粉墙模式（逐顶点 12 套墙色）
-    { key: 'wall_wood', categoryId: 3, color: 0xffffff }, // 木楼模式（逐顶点 12 套墙色）
-    { key: 'wall_slate', categoryId: 4, color: 0xffffff }, // 青砖模式（逐顶点 12 套墙色）
-    { key: 'roof', categoryId: 5, color: 0xffffff, doubleSide: true }, // 瓦面（逐顶点 12 套瓦色）
-    { key: 'wood', categoryId: 6, color: 0xffffff }, // 木作（逐顶点 12 套木色）
-    { key: 'opening', categoryId: 7, color: 0x2f4a62 }, // 花青暗面
-    { key: 'water_accent', categoryId: 8, color: 0xffffff }, // 石绿盆栽与青绿小树（逐顶点三层次石绿）
-    { key: 'gold', categoryId: 9, color: 0xc9a24b, doubleSide: true }, // 泥金宝顶
-    { key: 'shore_white', categoryId: 0, color: 0xebe4d2, skipGBuffer: true }, // 岸线留白
-    { key: 'shore_deep', categoryId: 0, color: 0x53847d, skipGBuffer: true }, // 岸外略深水色
-  ];
 
   const createdGeometries: THREE.BufferGeometry[] = [];
   const createdMaterials: THREE.Material[] = [];
 
-  for (const spec of materialSpecs) {
-    const geom = buckets[spec.key].toBufferGeometry();
-    if (!geom) continue;
-    const mat = createMineralPigmentMaterial(spec.key, spec.color, Boolean(spec.doubleSide));
+  const opaqueFrontMat = createMineralPigmentMaterial(false, false);
+  const opaqueDoubleMat = createMineralPigmentMaterial(true, false);
+  const shoreMat = createMineralPigmentMaterial(false, true);
+  createdMaterials.push(opaqueFrontMat, opaqueDoubleMat, shoreMat);
+
+  const addBucketMesh = (
+    name: string,
+    bucket: GeometryBucket,
+    mat: THREE.Material,
+    categoryId: number,
+    skipGBuffer = false,
+  ): THREE.Mesh | null => {
+    const geom = bucket.toBufferGeometry();
+    if (!geom) return null;
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.name = `miniature-${spec.key}`;
-    mesh.userData.inkCategoryId = spec.categoryId;
-    if (spec.skipGBuffer) {
+    mesh.name = name;
+    mesh.userData.inkCategoryId = categoryId;
+    if (skipGBuffer) {
       mesh.userData.inkSkipGBuffer = true;
       mesh.renderOrder = 3;
     }
-    mesh.castShadow = !spec.skipGBuffer;
-    mesh.receiveShadow = !spec.skipGBuffer;
+    mesh.castShadow = !skipGBuffer;
+    mesh.receiveShadow = !skipGBuffer;
     group.add(mesh);
-
     createdGeometries.push(geom);
-    createdMaterials.push(mat);
+    return mesh;
+  };
+
+  // 合并岸线留白 + 深水岸带为单个透明批次（0 墨线 G-Buffer，renderOrder = 3）
+  const shoreMerged = new GeometryBucket(512, 768);
+  shoreMerged.appendFrom(buckets.shore_white, 0xebe4d2);
+  shoreMerged.appendFrom(buckets.shore_deep, 0x53847d);
+
+  // 构建单批次倒影缓冲（合并全部不透明建筑，供 reflectionGroup 以 1 Draw Call 渲染）
+  const reflectionMerged = new GeometryBucket(4096, 6144);
+
+  if (options?.batched) {
+    const opaqueFront = new GeometryBucket(4096, 6144);
+    opaqueFront.appendFrom(buckets.plinth, 0xb8c0bc);
+    opaqueFront.appendFrom(buckets.wall_ink);
+    opaqueFront.appendFrom(buckets.wall_wood);
+    opaqueFront.appendFrom(buckets.wall_slate);
+    opaqueFront.appendFrom(buckets.wood);
+    opaqueFront.appendFrom(buckets.opening, 0x2f4a62);
+    opaqueFront.appendFrom(buckets.water_accent);
+
+    const opaqueDouble = new GeometryBucket(2048, 3072);
+    opaqueDouble.appendFrom(buckets.roof);
+    opaqueDouble.appendFrom(buckets.gold, 0xc9a24b);
+
+    addBucketMesh('miniature-opaque-front', opaqueFront, opaqueFrontMat, 1, false);
+    addBucketMesh('miniature-opaque-double', opaqueDouble, opaqueDoubleMat, 5, false);
+    addBucketMesh('miniature-shore', shoreMerged, shoreMat, 0, true);
+
+    reflectionMerged.appendFrom(opaqueFront);
+    reflectionMerged.appendFrom(opaqueDouble);
+  } else {
+    const plinthFinal = new GeometryBucket(1024, 1536);
+    plinthFinal.appendFrom(buckets.plinth, 0xb8c0bc);
+
+    const wallFinal = new GeometryBucket(2048, 3072);
+    wallFinal.appendFrom(buckets.wall_ink);
+    wallFinal.appendFrom(buckets.wall_wood);
+    wallFinal.appendFrom(buckets.wall_slate);
+
+    const woodFinal = new GeometryBucket(2048, 3072);
+    woodFinal.appendFrom(buckets.wood);
+    woodFinal.appendFrom(buckets.opening, 0x2f4a62);
+    woodFinal.appendFrom(buckets.water_accent);
+    woodFinal.appendFrom(buckets.gold, 0xc9a24b);
+
+    addBucketMesh('miniature-plinth', plinthFinal, opaqueFrontMat, 1, false);
+    addBucketMesh('miniature-wall', wallFinal, opaqueFrontMat, 2, false);
+    addBucketMesh('miniature-roof', buckets.roof, opaqueDoubleMat, 5, false);
+    addBucketMesh('miniature-wood', woodFinal, opaqueDoubleMat, 6, false);
+    addBucketMesh('miniature-shore', shoreMerged, shoreMat, 0, true);
+
+    reflectionMerged.appendFrom(plinthFinal);
+    reflectionMerged.appendFrom(wallFinal);
+    reflectionMerged.appendFrom(buckets.roof);
+    reflectionMerged.appendFrom(woodFinal);
+  }
+
+  let reflectionMesh: THREE.Mesh | null = null;
+  const reflectionGeom = reflectionMerged.toBufferGeometry();
+  if (reflectionGeom) {
+    reflectionMesh = new THREE.Mesh(reflectionGeom, opaqueDoubleMat);
+    reflectionMesh.name = 'miniature-reflection';
+    reflectionMesh.castShadow = false;
+    reflectionMesh.receiveShadow = false;
+    reflectionMesh.renderOrder = 1;
+    createdGeometries.push(reflectionGeom);
   }
 
   let disposed = false;
@@ -2873,7 +3460,7 @@ export function buildMiniatureLook(
     group.clear();
   };
 
-  return { group, dispose };
+  return { group, reflectionMesh, dispose };
 }
 
 /**
@@ -2888,14 +3475,30 @@ function buildLifePropsGeometry(
   wallBucket: GeometryBucket,
   openingBucket: GeometryBucket,
   foliageBucket: GeometryBucket,
+  propSprouts?: ReadonlyMap<string, number>,
 ): void {
   const foliageTones = ['#5B967D', '#4A826A', '#71A68B'];
+  const allPropBuckets = [
+    plinthBucket,
+    woodBucket,
+    roofBucket,
+    wallBucket,
+    openingBucket,
+    foliageBucket,
+  ];
 
   for (const prop of props) {
     const s = prop.scale;
     const p = prop.pos;
     const fwd = prop.dir;
     const right: Vec3 = { x: -fwd.z, y: 0, z: fwd.x };
+    const sproutStart = propSprouts?.get(lifePropKey(prop));
+    const sproutAnchor: Vec3 = { x: p.x, y: prop.supportY, z: p.z };
+    if (sproutStart !== undefined) {
+      for (const b of allPropBuckets) b.setPropSprout(sproutAnchor, sproutStart, false);
+    } else {
+      for (const b of allPropBuckets) b.setCellAnim(undefined);
+    }
 
     if (prop.kind === 'stone_railing' && prop.a && prop.b) {
       const ax = prop.a.x;
@@ -3275,60 +3878,536 @@ function buildLifePropsGeometry(
           0.012 * s,
         );
       }
-    } else if (prop.kind === 'water_jar') {
-      // 临街墙根青釉大水缸
-      openingBucket.setHexColor('#FFFFFF');
-      openingBucket.addOrientedBox(
-        { x: p.x, y: p.y + 0.11 * s, z: p.z },
+    } else if (prop.kind === 'potted_plum') {
+      // S2 青釉盆梅（对照 AI_C13_alley / AI_C20_props_sheet）：青釉陶盆 + 曲折墨梅干枝 + 浅粉/绢白梅朵
+      foliageBucket.setHexColor(prop.variant === 1 ? '#5F8482' : '#6D938E');
+      foliageBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.065 * s, z: p.z },
         right,
         UP,
         fwd,
-        0.11 * s,
-        0.11 * s,
-        0.11 * s,
+        0.095 * s,
+        0.065 * s,
+        0.095 * s,
       );
-      plinthBucket.setHexColor('#EEF2EE');
-      plinthBucket.addOrientedBox(
-        { x: p.x, y: p.y + 0.225 * s, z: p.z },
+      foliageBucket.setHexColor('#84AAA4');
+      foliageBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.135 * s, z: p.z },
         right,
         UP,
         fwd,
-        0.122 * s,
-        0.018 * s,
-        0.122 * s,
+        0.108 * s,
+        0.015 * s,
+        0.108 * s,
       );
-    } else if (prop.kind === 'drying_rack') {
-      // 临街墙根竹竿晾衣架 + 素布
-      woodBucket.setHexColor('#7D6044');
-      for (const side of [-0.22, 0.22]) {
+      woodBucket.setHexColor('#4A392E');
+      woodBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.142 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.082 * s,
+        0.009 * s,
+        0.082 * s,
+      );
+      // 苍劲曲折墨褐梅干与斜逸花枝
+      woodBucket.setHexColor('#382C25');
+      const trunkMid: Vec3 = {
+        x: p.x + right.x * 0.03 * s + fwd.x * 0.02 * s,
+        y: p.y + 0.28 * s,
+        z: p.z + right.z * 0.03 * s + fwd.z * 0.02 * s,
+      };
+      const trunkTop: Vec3 = {
+        x: p.x - right.x * 0.045 * s + fwd.x * 0.035 * s,
+        y: p.y + 0.42 * s,
+        z: p.z - right.z * 0.045 * s + fwd.z * 0.035 * s,
+      };
+      const branchA: Vec3 = {
+        x: p.x + right.x * 0.14 * s - fwd.x * 0.03 * s,
+        y: p.y + 0.37 * s,
+        z: p.z + right.z * 0.14 * s - fwd.z * 0.03 * s,
+      };
+      const branchB: Vec3 = {
+        x: p.x - right.x * 0.13 * s + fwd.x * 0.06 * s,
+        y: p.y + 0.47 * s,
+        z: p.z - right.z * 0.13 * s + fwd.z * 0.06 * s,
+      };
+      const branchC: Vec3 = {
+        x: p.x + right.x * 0.04 * s + fwd.x * 0.11 * s,
+        y: p.y + 0.50 * s,
+        z: p.z + right.z * 0.04 * s + fwd.z * 0.11 * s,
+      };
+      woodBucket.addBeam({ x: p.x, y: p.y + 0.14 * s, z: p.z }, trunkMid, 0.024 * s);
+      woodBucket.addBeam(trunkMid, trunkTop, 0.018 * s);
+      woodBucket.addBeam(trunkMid, branchA, 0.014 * s);
+      woodBucket.addBeam(trunkTop, branchB, 0.012 * s);
+      woodBucket.addBeam(trunkTop, branchC, 0.012 * s);
+
+      // 淡粉/绯白梅花簇（贴枝梢错落点染）
+      const blossomPalette =
+        prop.variant === 2 ? ['#F5ECE8', '#E9C1C6', '#F8F2EE'] : ['#F2DCE0', '#E4ACB6', '#F6ECE9'];
+      const blossomSpots: Array<{ pt: Vec3; r: number; col: string }> = [
+        { pt: branchA, r: 0.048, col: blossomPalette[0] },
+        { pt: branchB, r: 0.052, col: blossomPalette[1] },
+        { pt: branchC, r: 0.045, col: blossomPalette[2] },
+        {
+          pt: {
+            x: (trunkTop.x + branchB.x) * 0.5,
+            y: trunkTop.y + 0.03 * s,
+            z: (trunkTop.z + branchB.z) * 0.5,
+          },
+          r: 0.042,
+          col: blossomPalette[0],
+        },
+        {
+          pt: {
+            x: (trunkMid.x + branchA.x) * 0.55,
+            y: trunkMid.y + 0.06 * s,
+            z: (trunkMid.z + branchA.z) * 0.55,
+          },
+          r: 0.036,
+          col: blossomPalette[1],
+        },
+      ];
+      for (const b of blossomSpots) {
+        woodBucket.setHexColor(b.col);
         woodBucket.addOrientedBox(
-          { x: p.x + right.x * side * s, y: p.y + 0.26 * s, z: p.z + right.z * side * s },
+          b.pt,
           right,
           UP,
           fwd,
-          0.016 * s,
-          0.26 * s,
-          0.016 * s,
+          b.r * s,
+          b.r * 0.78 * s,
+          b.r * s,
         );
       }
-      woodBucket.addOrientedBox(
-        { x: p.x, y: p.y + 0.50 * s, z: p.z },
-        right,
-        UP,
-        fwd,
-        0.28 * s,
-        0.014 * s,
-        0.014 * s,
+    } else if (prop.kind === 'water_jar') {
+      // S2 堆叠坛罐（对照 AI_C13_alley / AI_C20_props_sheet）：收底鼓腹陶缸/酱釉坛 + 扎口素布盖
+      const addJar = (cx: number, cy: number, cz: number, rad: number, h: number, glaze: string) => {
+        // 收口底座 + 鼓腹罐身 + 缩颈
+        woodBucket.setHexColor(glaze);
+        woodBucket.addOrientedBox(
+          { x: cx, y: cy + h * 0.14, z: cz },
+          right,
+          UP,
+          fwd,
+          rad * 0.76,
+          h * 0.14,
+          rad * 0.76,
+        );
+        woodBucket.addOrientedBox(
+          { x: cx, y: cy + h * 0.52, z: cz },
+          right,
+          UP,
+          fwd,
+          rad,
+          h * 0.32,
+          rad,
+        );
+        woodBucket.addOrientedBox(
+          { x: cx, y: cy + h * 0.86, z: cz },
+          right,
+          UP,
+          fwd,
+          rad * 0.68,
+          h * 0.09,
+          rad * 0.68,
+        );
+        // 坛口深色麻绳圈与浅米白扎口布盖
+        woodBucket.setHexColor('#4A3628');
+        woodBucket.addOrientedBox(
+          { x: cx, y: cy + h * 0.91, z: cz },
+          right,
+          UP,
+          fwd,
+          rad * 0.74,
+          h * 0.035,
+          rad * 0.74,
+        );
+        woodBucket.setHexColor('#E8E0CC');
+        woodBucket.addOrientedBox(
+          { x: cx, y: cy + h * 0.97, z: cz },
+          right,
+          UP,
+          fwd,
+          rad * 0.78,
+          h * 0.045,
+          rad * 0.78,
+        );
+      };
+      const primaryGlaze = prop.variant === 0 ? '#81593E' : prop.variant === 1 ? '#5D807E' : '#73533D';
+      const secondaryGlaze = prop.variant === 1 ? '#875F43' : '#587A7A';
+      // 主大坛
+      addJar(p.x - right.x * 0.055 * s, p.y, p.z - right.z * 0.055 * s, 0.092 * s, 0.24 * s, primaryGlaze);
+      // 侧旁中坛
+      addJar(
+        p.x + right.x * 0.11 * s + fwd.x * 0.03 * s,
+        p.y,
+        p.z + right.z * 0.11 * s + fwd.z * 0.03 * s,
+        0.072 * s,
+        0.18 * s,
+        secondaryGlaze,
       );
-      wallBucket.setHexColor(prop.variant === 0 ? '#EFE8D8' : '#C3D3D8');
-      wallBucket.addOrientedBox(
-        { x: p.x - right.x * 0.04 * s, y: p.y + 0.36 * s, z: p.z - right.z * 0.04 * s },
+      // 变体 2 在主坛旁再叠放一小酱坛，丰富高低轮廓
+      if (prop.variant !== 1) {
+        addJar(
+          p.x + right.x * 0.02 * s - fwd.x * 0.03 * s,
+          p.y + 0.24 * s,
+          p.z + right.z * 0.02 * s - fwd.z * 0.03 * s,
+          0.056 * s,
+          0.135 * s,
+          '#91684A',
+        );
+      }
+    } else if (prop.kind === 'bamboo_chair') {
+      // S2 江南竹椅（对照 AI_C13_alley / AI_C20_props_sheet）：细竹四腿、横撑、竹条坐面、扶手与斜靠背
+      const bambooMain = prop.variant === 0 ? '#B79864' : prop.variant === 1 ? '#A98A58' : '#C0A26E';
+      const bambooDark = '#8E7144';
+      const seatY = p.y + 0.165 * s;
+      const hw = 0.135 * s;
+      const hd = 0.125 * s;
+
+      // 四根竹椅腿（后腿上延成靠背立柱）
+      woodBucket.setHexColor(bambooMain);
+      for (const sx of [-1, 1]) {
+        // 前腿（延至扶手高 0.26）
+        woodBucket.addOrientedBox(
+          {
+            x: p.x + right.x * sx * hw + fwd.x * hd,
+            y: p.y + 0.13 * s,
+            z: p.z + right.z * sx * hw + fwd.z * hd,
+          },
+          right,
+          UP,
+          fwd,
+          0.013 * s,
+          0.13 * s,
+          0.013 * s,
+        );
+        // 后腿 + 微倾靠背主杆（底在 p.y，顶至 p.y + 0.40）
+        woodBucket.addBeam(
+          {
+            x: p.x + right.x * sx * hw - fwd.x * hd,
+            y: p.y,
+            z: p.z + right.z * sx * hw - fwd.z * hd,
+          },
+          {
+            x: p.x + right.x * sx * hw - fwd.x * (hd + 0.035 * s),
+            y: p.y + 0.40 * s,
+            z: p.z + right.z * sx * hw - fwd.z * (hd + 0.035 * s),
+          },
+          0.014 * s,
+        );
+        // 两侧扶手与下部侧撑
+        woodBucket.addBeam(
+          {
+            x: p.x + right.x * sx * hw + fwd.x * hd,
+            y: p.y + 0.255 * s,
+            z: p.z + right.z * sx * hw + fwd.z * hd,
+          },
+          {
+            x: p.x + right.x * sx * hw - fwd.x * (hd + 0.018 * s),
+            y: p.y + 0.265 * s,
+            z: p.z + right.z * sx * hw - fwd.z * (hd + 0.018 * s),
+          },
+          0.013 * s,
+        );
+        woodBucket.addOrientedBox(
+          {
+            x: p.x + right.x * sx * hw,
+            y: p.y + 0.065 * s,
+            z: p.z + right.z * sx * hw,
+          },
+          right,
+          UP,
+          fwd,
+          0.01 * s,
+          0.01 * s,
+          hd,
+        );
+      }
+      // 前后底横撑与靠背顶横梁
+      woodBucket.setHexColor(bambooDark);
+      woodBucket.addOrientedBox(
+        { x: p.x + fwd.x * hd, y: p.y + 0.075 * s, z: p.z + fwd.z * hd },
         right,
         UP,
         fwd,
-        0.12 * s,
-        0.13 * s,
+        hw,
+        0.01 * s,
+        0.01 * s,
+      );
+      woodBucket.addOrientedBox(
+        { x: p.x - fwd.x * hd, y: p.y + 0.075 * s, z: p.z - fwd.z * hd },
+        right,
+        UP,
+        fwd,
+        hw,
+        0.01 * s,
+        0.01 * s,
+      );
+      // 竹条坐面（3 根并列细板）
+      woodBucket.setHexColor(bambooMain);
+      for (const sd of [-0.075, 0, 0.075]) {
+        woodBucket.addOrientedBox(
+          { x: p.x + fwd.x * sd * s, y: seatY, z: p.z + fwd.z * sd * s },
+          right,
+          UP,
+          fwd,
+          hw * 0.96,
+          0.012 * s,
+          0.026 * s,
+        );
+      }
+      // 靠背两条横竹板
+      for (const frac of [0.68, 0.92]) {
+        const by = p.y + frac * 0.40 * s;
+        const bBack = hd + frac * 0.035 * s;
+        woodBucket.addOrientedBox(
+          { x: p.x - fwd.x * bBack, y: by, z: p.z - fwd.z * bBack },
+          right,
+          UP,
+          fwd,
+          hw * 0.96,
+          0.018 * s,
+          0.01 * s,
+        );
+      }
+    } else if (prop.kind === 'drying_rack') {
+      // S2 微风晾衣（对照 AI_C13_alley / AI_C20_props_sheet）：
+      // 1) window_pole：巷子窗外竹挑竿 + 蓝印花布/素白衣衫（顶点着色器微风轻摆）
+      // 2) terrace / street_wall：露台或街边落地竹晾衣架 + 多幅错落微风衣布
+      const phase = prop.phase ?? 0;
+      const clothPalette = [
+        ['#3B6684', '#EFE8D8', '#8FA99E'],
+        ['#EFE8D8', '#446F8C', '#C7B69A'],
+        ['#4A7490', '#D9DFD8', '#B87B5E'],
+      ][prop.variant % 3];
+
+      if (prop.placement === 'window_pole') {
+        const poleOut = 0.28 * s;
+        const poleCenter: Vec3 = {
+          x: p.x + fwd.x * poleOut,
+          y: p.y,
+          z: p.z + fwd.z * poleOut,
+        };
+        // 窗台两侧外伸竹支架与水平挑竿
+        woodBucket.setHexColor('#A48758');
+        for (const side of [-0.21, 0.21]) {
+          woodBucket.addBeam(
+            { x: p.x + right.x * side * s, y: p.y - 0.05 * s, z: p.z + right.z * side * s },
+            { x: poleCenter.x + right.x * side * s, y: p.y, z: poleCenter.z + right.z * side * s },
+            0.012 * s,
+          );
+        }
+        woodBucket.setHexColor('#B89A68');
+        woodBucket.addOrientedBox(
+          poleCenter,
+          right,
+          UP,
+          fwd,
+          0.31 * s,
+          0.012 * s,
+          0.012 * s,
+        );
+
+        // 垂挂蓝印花布与素白短衫（绑定微风摆动 mode = 3，锚点在竿高 p.y）
+        const cloth1Anchor: Vec3 = {
+          x: poleCenter.x - right.x * 0.09 * s,
+          y: p.y,
+          z: poleCenter.z - right.z * 0.09 * s,
+        };
+        if (sproutStart !== undefined) woodBucket.setPropSprout(cloth1Anchor, sproutStart, true);
+        else woodBucket.setWindSway(cloth1Anchor, phase);
+        woodBucket.setHexColor(clothPalette[0]);
+        woodBucket.addOrientedBox(
+          { x: cloth1Anchor.x, y: p.y - 0.145 * s, z: cloth1Anchor.z },
+          right,
+          UP,
+          fwd,
+          0.115 * s,
+          0.14 * s,
+          0.01 * s,
+        );
+        // 蓝印花布底端素白织带纹
+        woodBucket.setHexColor('#EAE4D4');
+        woodBucket.addOrientedBox(
+          { x: cloth1Anchor.x, y: p.y - 0.235 * s, z: cloth1Anchor.z },
+          right,
+          UP,
+          fwd,
+          0.116 * s,
+          0.022 * s,
+          0.012 * s,
+        );
+
+        const cloth2Anchor: Vec3 = {
+          x: poleCenter.x + right.x * 0.13 * s,
+          y: p.y,
+          z: poleCenter.z + right.z * 0.13 * s,
+        };
+        if (sproutStart !== undefined) woodBucket.setPropSprout(cloth2Anchor, sproutStart, true);
+        else woodBucket.setWindSway(cloth2Anchor, phase + 1.45);
+        woodBucket.setHexColor(clothPalette[1]);
+        woodBucket.addOrientedBox(
+          { x: cloth2Anchor.x, y: p.y - 0.115 * s, z: cloth2Anchor.z },
+          right,
+          UP,
+          fwd,
+          0.082 * s,
+          0.11 * s,
+          0.01 * s,
+        );
+        woodBucket.setCellAnim(undefined);
+      } else {
+        // 露台 / 临街落地竹晾衣架（双立柱 + 底座横木 + 顶部挑竹竿）
+        const railY = p.y + 0.52 * s;
+        woodBucket.setHexColor('#A48758');
+        for (const side of [-0.25, 0.25]) {
+          const sx = p.x + right.x * side * s;
+          const sz = p.z + right.z * side * s;
+          woodBucket.addOrientedBox(
+            { x: sx, y: p.y + 0.265 * s, z: sz },
+            right,
+            UP,
+            fwd,
+            0.014 * s,
+            0.265 * s,
+            0.014 * s,
+          );
+          // 落地稳定横脚（紧贴承托面 p.y）
+          woodBucket.addOrientedBox(
+            { x: sx, y: p.y + 0.014 * s, z: sz },
+            right,
+            UP,
+            fwd,
+            0.016 * s,
+            0.014 * s,
+            0.105 * s,
+          );
+        }
+        woodBucket.setHexColor('#BA9C69');
+        woodBucket.addOrientedBox(
+          { x: p.x, y: railY, z: p.z },
+          right,
+          UP,
+          fwd,
+          0.32 * s,
+          0.013 * s,
+          0.013 * s,
+        );
+        woodBucket.addOrientedBox(
+          { x: p.x, y: p.y + 0.14 * s, z: p.z },
+          right,
+          UP,
+          fwd,
+          0.25 * s,
+          0.01 * s,
+          0.01 * s,
+        );
+
+        // 主蓝印花布幅（含顶部与下摆两段，弯曲感更柔和）
+        const c1Anchor: Vec3 = {
+          x: p.x - right.x * 0.105 * s,
+          y: railY,
+          z: p.z - right.z * 0.105 * s,
+        };
+        if (sproutStart !== undefined) woodBucket.setPropSprout(c1Anchor, sproutStart, true);
+        else woodBucket.setWindSway(c1Anchor, phase);
+        woodBucket.setHexColor(clothPalette[0]);
+        woodBucket.addOrientedBox(
+          { x: c1Anchor.x, y: railY - 0.155 * s, z: c1Anchor.z },
+          right,
+          UP,
+          fwd,
+          0.105 * s,
+          0.15 * s,
+          0.011 * s,
+        );
+        woodBucket.setHexColor('#EAE4D4');
+        woodBucket.addOrientedBox(
+          { x: c1Anchor.x, y: railY - 0.255 * s, z: c1Anchor.z },
+          right,
+          UP,
+          fwd,
+          0.106 * s,
+          0.02 * s,
+          0.012 * s,
+        );
+
+        // 旁侧素白布巾
+        const c2Anchor: Vec3 = {
+          x: p.x + right.x * 0.105 * s,
+          y: railY,
+          z: p.z + right.z * 0.105 * s,
+        };
+        if (sproutStart !== undefined) woodBucket.setPropSprout(c2Anchor, sproutStart, true);
+        else woodBucket.setWindSway(c2Anchor, phase + 1.3);
+        woodBucket.setHexColor(clothPalette[1]);
+        woodBucket.addOrientedBox(
+          { x: c2Anchor.x, y: railY - 0.125 * s, z: c2Anchor.z },
+          right,
+          UP,
+          fwd,
+          0.088 * s,
+          0.12 * s,
+          0.011 * s,
+        );
+        woodBucket.setCellAnim(undefined);
+      }
+    } else if (prop.kind === 'eave_lantern') {
+      // S2 檐角/凹角/门楣灯笼（统一由此处渲染，白昼朱红，暮/夜暖金，0 PointLight）
+      addEaveLantern(p, right, fwd, woodBucket, openingBucket, s);
+    } else if (prop.kind === 'river_lantern') {
+      // S2 荷花河灯（对照 AI_C20_props_sheet，全构件 aEmission = 0.96 -> 晨/午完全剔除，暮/夜浮现暖光）
+      const diagA = normalizeXZ(right.x + fwd.x, right.z + fwd.z);
+      const diagB: Vec3 = { x: -diagA.z, y: 0, z: diagA.x };
+      // 浅莲叶托盘（紧贴 y = 0 水面）
+      openingBucket.addEmissiveBox(
+        { x: p.x, y: 0.018 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.082 * s,
         0.012 * s,
+        0.082 * s,
+        '#B67A3C',
+        0.96,
+      );
+      // 交错旋转的荷瓣纸壳（45° 叠层形成八角莲花轮廓）
+      openingBucket.addEmissiveBox(
+        { x: p.x, y: 0.056 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.068 * s,
+        0.032 * s,
+        0.068 * s,
+        '#EBA85C',
+        0.96,
+      );
+      openingBucket.addEmissiveBox(
+        { x: p.x, y: 0.062 * s, z: p.z },
+        diagA,
+        UP,
+        diagB,
+        0.062 * s,
+        0.03 * s,
+        0.062 * s,
+        '#F2BA6C',
+        0.96,
+      );
+      // 居中暖金灯芯纸罩
+      openingBucket.addEmissiveBox(
+        { x: p.x, y: 0.092 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.038 * s,
+        0.036 * s,
+        0.038 * s,
+        '#FFE28E',
+        0.96,
       );
     } else if (prop.kind === 'bench') {
       // 江南木条凳（坐板 + 两侧四腿，严落台基面）
@@ -3354,5 +4433,12 @@ function buildLifePropsGeometry(
         );
       }
     }
+    for (const b of allPropBuckets) b.setCellAnim(undefined);
   }
+}
+
+function normalizeXZ(x: number, z: number): Vec3 {
+  const len = Math.hypot(x, z);
+  if (len < 1e-6) return { x: 1, y: 0, z: 0 };
+  return { x: x / len, y: 0, z: z / len };
 }

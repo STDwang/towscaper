@@ -14,12 +14,23 @@ function createGBufferMaterial(categoryId: number, doubleSide: boolean): THREE.S
     uniforms: {
       uCategoryId: { value: categoryId / 16.0 },
       uTime: miniatureDetailUniforms.uTime,
+      uWindStrength: miniatureDetailUniforms.uWindStrength,
+      uWindDir: miniatureDetailUniforms.uWindDir,
+      uRiverLanternGlow: miniatureDetailUniforms.uRiverLanternGlow,
     },
     vertexShader: /* glsl */ `
       attribute vec3 aAnchor;
       attribute vec2 aBirth;
+      attribute float aEmission;
+      attribute vec2 aMatInfo;
       uniform float uTime;
+      uniform float uWindStrength;
+      uniform vec2 uWindDir;
+      uniform float uCategoryId;
       varying vec3 vViewNormal;
+      varying float vCategoryId;
+      varying float vEmission;
+      varying float vSproutAlpha;
 
       float evalPlaceScale(float t) {
         if (t <= 0.0) return 0.85;
@@ -34,30 +45,86 @@ function createGBufferMaterial(categoryId: number, doubleSide: boolean): THREE.S
         return mix(1.04, 1.0, e);
       }
 
+      float evalSproutScale(float t) {
+        if (t <= 0.0) return 0.001;
+        if (t >= 0.34) return 1.0;
+        if (t < 0.20) {
+          float u = t / 0.20;
+          float e = 1.0 - pow(1.0 - u, 2.4);
+          return mix(0.001, 1.08, e);
+        }
+        float u = (t - 0.20) / 0.14;
+        float e = u * u * (3.0 - 2.0 * u);
+        return mix(1.08, 1.0, e);
+      }
+
       void main() {
         vec3 pos = position;
-        if (aBirth.y > 0.5 && aBirth.y < 1.5) {
+        vSproutAlpha = 1.0;
+        if (aBirth.y > 3.5) {
+          // S6 落块 0.5s 后生活小物破土长出（mode=4 刚性，mode=5 长出后接续微风摆动）
+          float dt = uTime - aBirth.x;
+          if (dt < 0.0) {
+            pos = aAnchor;
+            vSproutAlpha = 0.0;
+          } else {
+            float s = evalSproutScale(dt);
+            vec3 rel = pos - aAnchor;
+            pos = aAnchor + rel * s;
+            vSproutAlpha = clamp(dt / 0.10, 0.0, 1.0);
+            if (aBirth.y > 4.5 && dt > 0.24) {
+              float swayMix = smoothstep(0.24, 0.42, dt);
+              float hang = max(0.0, aAnchor.y - pos.y);
+              float phase = aAnchor.x * 2.3 + aAnchor.z * 1.7;
+              float amp = (0.042 + clamp(uWindStrength, 0.0, 1.4) * 0.085) * (hang / 0.22) * swayMix;
+              float wave = sin(uTime * 2.15 + phase + pos.x * 1.9 + pos.z * 1.4)
+                + 0.32 * sin(uTime * 3.8 + phase * 1.7 + hang * 9.0);
+              float sway = wave * amp;
+              pos.x += uWindDir.x * sway;
+              pos.z += uWindDir.y * sway;
+              pos.y += abs(sway) * 0.14;
+            }
+          }
+        } else if (aBirth.y > 2.5) {
+          float hang = max(0.0, aAnchor.y - pos.y);
+          float phase = aBirth.x;
+          float amp = (0.042 + clamp(uWindStrength, 0.0, 1.4) * 0.085) * (hang / 0.22);
+          float wave = sin(uTime * 2.15 + phase + pos.x * 1.9 + pos.z * 1.4)
+            + 0.32 * sin(uTime * 3.8 + phase * 1.7 + hang * 9.0);
+          float sway = wave * amp;
+          pos.x += uWindDir.x * sway;
+          pos.z += uWindDir.y * sway;
+          pos.y += abs(sway) * 0.14;
+        } else if (aBirth.y > 1.5) {
+          float dt = clamp(uTime - aBirth.x, 0.0, 0.15);
+          float s = 1.0 - 0.04 * sin((dt / 0.15) * 3.14159265);
+          pos = aAnchor + (pos - aAnchor) * s;
+        } else if (aBirth.y > 0.5) {
           float dt = max(0.0, uTime - aBirth.x);
           float sH = evalPlaceScale(dt);
           float sV = evalPlaceScale(dt - 0.03);
           vec3 rel = pos - aAnchor;
           pos = aAnchor + vec3(rel.x * sH, rel.y * sV, rel.z * sH);
-        } else if (aBirth.y > 1.5) {
-          float dt = clamp(uTime - aBirth.x, 0.0, 0.15);
-          float s = 1.0 - 0.04 * sin((dt / 0.15) * 3.14159265);
-          pos = aAnchor + (pos - aAnchor) * s;
         }
         vViewNormal = normalize(normalMatrix * normal);
+        vCategoryId = aMatInfo.y > 0.5 ? aMatInfo.y / 16.0 : uCategoryId;
+        vEmission = aEmission;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float uCategoryId;
+      uniform float uRiverLanternGlow;
       varying vec3 vViewNormal;
+      varying float vCategoryId;
+      varying float vEmission;
+      varying float vSproutAlpha;
       void main() {
+        if (vSproutAlpha < 0.02) discard;
+        if (vCategoryId < 0.01) discard;
+        if (vEmission > 0.93 && uRiverLanternGlow < 0.02) discard;
         vec3 n = normalize(vViewNormal);
         if (!gl_FrontFacing) n = -n;
-        gl_FragColor = vec4(n * 0.5 + 0.5, uCategoryId);
+        gl_FragColor = vec4(n * 0.5 + 0.5, vCategoryId);
       }
     `,
     side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,

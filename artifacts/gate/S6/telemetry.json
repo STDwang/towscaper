@@ -1,0 +1,478 @@
+{
+  "gate": "S6",
+  "viewport": "1920x1080",
+  "beforeTrace": {
+    "blockCount": 47,
+    "lifePropKinds": [
+      "bamboo_chair",
+      "bench",
+      "boat",
+      "drying_rack",
+      "eave_lantern",
+      "potted_plum",
+      "river_lantern",
+      "stone_lantern",
+      "stone_railing",
+      "water_jar"
+    ],
+    "lifePropCount": 38,
+    "chimneyCount": 1,
+    "wildlifeTotal": 12,
+    "activeBirdPerches": 85,
+    "flyingBirds": 3
+  },
+  "chainTimeline": [
+    {
+      "placement": 1,
+      "drawCallsMid": 10,
+      "flyingBirdsAfterPlace": 6,
+      "at0s": {
+        "triggered": 1,
+        "birdStartles": 1,
+        "windowFlashes": 1,
+        "propSprouts": 1,
+        "activeFlashes": 1,
+        "activeSprouts": 2,
+        "lastSproutKind": "eave_lantern"
+      },
+      "at032s": {
+        "activeFlashes": 1,
+        "activeSprouts": 2
+      },
+      "at066s": {
+        "activeFlashes": 1,
+        "activeSprouts": 2
+      },
+      "at156sSettled": {
+        "activeFlashes": 0,
+        "activeSprouts": 0
+      }
+    },
+    {
+      "placement": 2,
+      "drawCallsMid": 10,
+      "flyingBirdsAfterPlace": 3,
+      "at0s": {
+        "triggered": 2,
+        "birdStartles": 2,
+        "windowFlashes": 2,
+        "propSprouts": 2,
+        "activeFlashes": 1,
+        "activeSprouts": 2,
+        "lastSproutKind": "drying_rack"
+      },
+      "at032s": {
+        "activeFlashes": 1,
+        "activeSprouts": 2
+      },
+      "at066s": {
+        "activeFlashes": 1,
+        "activeSprouts": 2
+      },
+      "at156sSettled": {
+        "activeFlashes": 0,
+        "activeSprouts": 0
+      }
+    },
+    {
+      "placement": 3,
+      "drawCallsMid": 10,
+      "flyingBirdsAfterPlace": 6,
+      "at0s": {
+        "triggered": 3,
+        "birdStartles": 3,
+        "windowFlashes": 3,
+        "propSprouts": 3,
+        "activeFlashes": 1,
+        "activeSprouts": 2,
+        "lastSproutKind": "river_lantern"
+      },
+      "at032s": {
+        "activeFlashes": 1,
+        "activeSprouts": 2
+      },
+      "at066s": {
+        "activeFlashes": 1,
+        "activeSprouts": 2
+      },
+      "at156sSettled": {
+        "activeFlashes": 0,
+        "activeSprouts": 0
+      }
+    }
+  ],
+  "rapidClickStress": {
+    "placements": 20,
+    "rapidMaxDc": 10,
+    "rapidMaxFlashes": 4,
+    "rapidMaxSprouts": 4,
+    "peakActiveFlashes": 4,
+    "peakActiveSprouts": 4,
+    "settledActiveFlashes": 0,
+    "settledActiveSprouts": 0
+  },
+  "tenBlockTest": [
+    {
+      "time": "dawn",
+      "blockCount": 10,
+      "drawCalls": 10,
+      "lifePropKinds": [
+        "boat",
+        "drying_rack",
+        "eave_lantern",
+        "river_lantern",
+        "stone_railing"
+      ],
+      "lifePropCount": 10,
+      "chimneyCount": 0,
+      "wildlifeTotal": 10,
+      "distinctTraceCount": 6
+    },
+    {
+      "time": "noon",
+      "blockCount": 10,
+      "drawCalls": 10,
+      "lifePropKinds": [
+        "boat",
+        "drying_rack",
+        "eave_lantern",
+        "river_lantern",
+        "stone_railing"
+      ],
+      "lifePropCount": 10,
+      "chimneyCount": 0,
+      "wildlifeTotal": 10,
+      "distinctTraceCount": 6
+    },
+    {
+      "time": "dusk",
+      "blockCount": 10,
+      "drawCalls": 10,
+      "lifePropKinds": [
+        "boat",
+        "drying_rack",
+        "eave_lantern",
+        "river_lantern",
+        "stone_railing"
+      ],
+      "lifePropCount": 10,
+      "chimneyCount": 0,
+      "wildlifeTotal": 10,
+      "distinctTraceCount": 6
+    },
+    {
+      "time": "night",
+      "blockCount": 10,
+      "drawCalls": 10,
+      "lifePropKinds": [
+        "boat",
+        "drying_rack",
+        "eave_lantern",
+        "river_lantern",
+        "stone_railing"
+      ],
+      "lifePropCount": 10,
+      "chimneyCount": 0,
+      "wildlifeTotal": 10,
+      "distinctTraceCount": 6
+    }
+  ],
+  "matrixSummary": {
+    "totalViews": 36,
+    "minDrawCalls": 10,
+    "maxDrawCalls": 12,
+    "overBudgetViews": 0,
+    "maxTriangles": 73848
+  },
+  "matrix": [
+    {
+      "island": "demo",
+      "time": "dawn",
+      "view": "default",
+      "drawCalls": 12,
+      "triangles": 43332,
+      "frameMs": 426.7
+    },
+    {
+      "island": "demo",
+      "time": "dawn",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 0.6
+    },
+    {
+      "island": "demo",
+      "time": "dawn",
+      "view": "far",
+      "drawCalls": 12,
+      "triangles": 43332,
+      "frameMs": 460.8
+    },
+    {
+      "island": "demo",
+      "time": "noon",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 0.8
+    },
+    {
+      "island": "demo",
+      "time": "noon",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 1.1
+    },
+    {
+      "island": "demo",
+      "time": "noon",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 0.3
+    },
+    {
+      "island": "demo",
+      "time": "dusk",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 0.4
+    },
+    {
+      "island": "demo",
+      "time": "dusk",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 0.7
+    },
+    {
+      "island": "demo",
+      "time": "dusk",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 1.9
+    },
+    {
+      "island": "demo",
+      "time": "night",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 1
+    },
+    {
+      "island": "demo",
+      "time": "night",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 1.8
+    },
+    {
+      "island": "demo",
+      "time": "night",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 43332,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261206",
+      "time": "dawn",
+      "view": "default",
+      "drawCalls": 12,
+      "triangles": 73848,
+      "frameMs": 281.4
+    },
+    {
+      "island": "random_20261206",
+      "time": "dawn",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 1.5
+    },
+    {
+      "island": "random_20261206",
+      "time": "dawn",
+      "view": "far",
+      "drawCalls": 12,
+      "triangles": 73848,
+      "frameMs": 303
+    },
+    {
+      "island": "random_20261206",
+      "time": "noon",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.6
+    },
+    {
+      "island": "random_20261206",
+      "time": "noon",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.7
+    },
+    {
+      "island": "random_20261206",
+      "time": "noon",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261206",
+      "time": "dusk",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.8
+    },
+    {
+      "island": "random_20261206",
+      "time": "dusk",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.6
+    },
+    {
+      "island": "random_20261206",
+      "time": "dusk",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.9
+    },
+    {
+      "island": "random_20261206",
+      "time": "night",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.9
+    },
+    {
+      "island": "random_20261206",
+      "time": "night",
+      "view": "low",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261206",
+      "time": "night",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 73848,
+      "frameMs": 0.6
+    },
+    {
+      "island": "random_20261209",
+      "time": "dawn",
+      "view": "default",
+      "drawCalls": 11,
+      "triangles": 48746,
+      "frameMs": 342.7
+    },
+    {
+      "island": "random_20261209",
+      "time": "dawn",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.6
+    },
+    {
+      "island": "random_20261209",
+      "time": "dawn",
+      "view": "far",
+      "drawCalls": 11,
+      "triangles": 48746,
+      "frameMs": 458.9
+    },
+    {
+      "island": "random_20261209",
+      "time": "noon",
+      "view": "default",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.7
+    },
+    {
+      "island": "random_20261209",
+      "time": "noon",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261209",
+      "time": "noon",
+      "view": "far",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.5
+    },
+    {
+      "island": "random_20261209",
+      "time": "dusk",
+      "view": "default",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261209",
+      "time": "dusk",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261209",
+      "time": "dusk",
+      "view": "far",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.4
+    },
+    {
+      "island": "random_20261209",
+      "time": "night",
+      "view": "default",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.2
+    },
+    {
+      "island": "random_20261209",
+      "time": "night",
+      "view": "low",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.3
+    },
+    {
+      "island": "random_20261209",
+      "time": "night",
+      "view": "far",
+      "drawCalls": 10,
+      "triangles": 48746,
+      "frameMs": 0.3
+    }
+  ],
+  "consoleErrors": []
+}
