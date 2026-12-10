@@ -20,83 +20,92 @@
   font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Kaiti SC", "SimSun", Georgia, serif;
 }
 
-/* 宋画册页绢本面板：淡绢底 + 内描金细线 + 外淡墨框 */
-.silk-panel {
-  border: 1px solid rgba(42, 34, 24, 0.28);
-  background-color: rgba(232, 220, 194, 0.9);
-  background-image:
-    linear-gradient(180deg, rgba(246, 238, 218, 0.7) 0%, rgba(226, 212, 182, 0.55) 100%),
-    repeating-linear-gradient(90deg, rgba(120, 96, 60, 0.035) 0px, rgba(120, 96, 60, 0.035) 1px, transparent 1px, transparent 3px);
-  box-shadow:
-    inset 0 0 0 2px rgba(250, 244, 228, 0.55),
-    inset 0 0 0 3px rgba(181, 129, 58, 0.22),
-    0 8px 22px rgba(42, 34, 24, 0.14);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+/* 极简宣纸微雾悬浮面（昼） */
+.zen-surface {
+  border: 1px solid rgba(30, 26, 20, 0.12);
+  background-color: rgba(248, 245, 238, 0.78);
+  color: #241e18;
+  box-shadow: 0 8px 28px rgba(24, 20, 14, 0.08);
+  -webkit-backdrop-filter: blur(12px) saturate(110%);
+  backdrop-filter: blur(12px) saturate(110%);
 }
 
-.silk-btn {
-  border: 1px solid rgba(42, 34, 24, 0.3);
-  background-color: rgba(230, 218, 190, 0.78);
-  background-image: linear-gradient(180deg, rgba(248, 241, 224, 0.75) 0%, rgba(224, 209, 178, 0.4) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 252, 242, 0.7),
-    0 2px 6px rgba(42, 34, 24, 0.1);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+/* 极简月夜墨青悬浮面（暮/夜自适应，绝不刺眼） */
+.zen-surface-night {
+  border: 1px solid rgba(238, 232, 218, 0.14);
+  background-color: rgba(16, 23, 34, 0.74);
+  color: #efe8d8;
+  box-shadow: 0 10px 30px rgba(4, 8, 16, 0.36);
+  -webkit-backdrop-filter: blur(12px) saturate(115%);
+  backdrop-filter: blur(12px) saturate(115%);
 }
 
-.silk-btn:hover {
-  border-color: rgba(42, 34, 24, 0.55);
-  background-color: rgba(238, 228, 204, 0.92);
+/* 极简无框微交互按钮 */
+.zen-icon-btn {
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
 }
 
-.silk-btn:active {
-  transform: translateY(1px);
-  box-shadow: inset 0 1px 3px rgba(42, 34, 24, 0.18);
+.zen-icon-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
-/* 选中态：朱砂印泥 */
-.silk-btn-active {
-  border-color: rgba(194, 69, 47, 0.6);
-  background-color: rgba(194, 69, 47, 0.12);
-  background-image: linear-gradient(180deg, rgba(255, 236, 222, 0.55) 0%, rgba(194, 69, 47, 0.1) 100%);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 244, 232, 0.5),
-    0 2px 8px rgba(158, 49, 30, 0.16);
+/* 极简细墨滑杆 */
+.zen-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.85;
+  outline: none;
 }
 
-.weather-chip {
-  border: 1px solid rgba(42, 34, 24, 0.18);
-  background-color: rgba(232, 220, 194, 0.62);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-  transition: background-color 150ms ease, border-color 150ms ease;
+.zen-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #b8402b;
+  border: 1.5px solid #faf6ee;
+  box-shadow: 0 1px 4px rgba(24, 18, 12, 0.28);
+  cursor: pointer;
+  transition: transform 140ms ease;
 }
 
-.weather-chip:hover {
-  border-color: rgba(194, 69, 47, 0.45);
-  background-color: rgba(238, 228, 204, 0.85);
+.zen-range::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
 }
 
-/* 朱文双字方印 */
+.zen-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #b8402b;
+  border: 1.5px solid #faf6ee;
+  box-shadow: 0 1px 4px rgba(24, 18, 12, 0.28);
+  cursor: pointer;
+}
+
+/* 精巧朱文双字小印 */
 .seal-stamp {
   display: flex;
-  width: 20px;
-  height: 36px;
+  width: 18px;
+  height: 32px;
   align-items: center;
   justify-content: center;
   writing-mode: vertical-rl;
-  border-radius: 3px;
-  background-color: #b8402b;
-  background-image: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.18), transparent 55%);
-  box-shadow: inset 0 0 0 1.5px rgba(248, 234, 214, 0.75), 0 1px 3px rgba(120, 30, 18, 0.25);
-  color: #f8ecd8;
-  font-size: 10px;
+  border-radius: 2px;
+  background-color: #b43c27;
+  box-shadow: inset 0 0 0 1px rgba(250, 240, 224, 0.55);
+  color: #faf0de;
+  font-size: 9px;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.14em;
 }
 
 .tabular-nums {
@@ -106,11 +115,7 @@
 @keyframes sealPop {
   0% {
     opacity: 0;
-    transform: translate(-50%, -14px) scale(0.92);
-  }
-  65% {
-    opacity: 1;
-    transform: translate(-50%, 2px) scale(1.02);
+    transform: translate(-50%, -10px) scale(0.96);
   }
   100% {
     opacity: 1;
@@ -119,11 +124,13 @@
 }
 
 .animate-seal-pop {
-  animation: sealPop 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: sealPop 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-seal-pop {
+  .animate-seal-pop,
+  .zen-icon-btn {
     animation: none;
+    transition: none;
   }
 }
