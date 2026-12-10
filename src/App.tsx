@@ -1,24 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HudOverlay } from './components/HudOverlay';
+import type { AlmanacEntry } from './game/almanac';
+import type { BrushGrowthMode } from './game/brushRun';
+import type { SavedTownEntry } from './game/townLibrary';
 import { DEFAULT_PALETTE_ID, type PaletteId, type ToolMode } from './game/types';
 import {
   DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
   applyEnvironmentUpdate,
   type BuildEnvironmentSettings,
 } from './render/environmentSettings';
-import { JiangnanEngine } from './scene/JiangnanEngine';
+import { JiangnanEngine, type GrowthStateSnapshot } from './scene/JiangnanEngine';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<JiangnanEngine | null>(null);
   const photoHintTimerRef = useRef<number | null>(null);
   const fileNoticeTimerRef = useRef<number | null>(null);
+  const almanacToastTimerRef = useRef<number | null>(null);
 
   const [palette, setPalette] = useState<PaletteId>(DEFAULT_PALETTE_ID);
   const [toolMode, setToolMode] = useState<ToolMode>('build');
+  const [brushLength, setBrushLength] = useState(1);
+  const [brushMode, setBrushMode] = useState<BrushGrowthMode>('line');
   const [muted, setMuted] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [photoMode, setPhotoMode] = useState(false);
+  const [flyMode, setFlyMode] = useState(false);
   const [showPhotoHint, setShowPhotoHint] = useState(false);
   const [blockCount, setBlockCount] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
@@ -30,6 +37,16 @@ export default function App() {
     DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
   );
   const [ambienceVolume, setAmbienceVolume] = useState(0.8);
+  const [almanacUnlockedIds, setAlmanacUnlockedIds] = useState<string[]>([]);
+  const [almanacToast, setAlmanacToast] = useState<AlmanacEntry | null>(null);
+  const [libraryEntries, setLibraryEntries] = useState<SavedTownEntry[]>([]);
+  const [currentLibraryId, setCurrentLibraryId] = useState<string | null>(null);
+  const [growthState, setGrowthState] = useState<GrowthStateSnapshot>({
+    active: false,
+    progress: 1,
+    remaining: 0,
+    total: 0,
+  });
 
   // Mount Three.js engine once in isolated sibling ref container so HUD state never rebuilds WebGL
   useEffect(() => {
@@ -61,18 +78,42 @@ export default function App() {
       onEnvironmentSync: (synced) => {
         setEnvironmentSettings(synced);
       },
+      onAlmanacChange: (unlockedIds, newlyUnlocked) => {
+        setAlmanacUnlockedIds(unlockedIds);
+        document.body.dataset.almanacCount = String(unlockedIds.length);
+        if (newlyUnlocked.length > 0) {
+          setAlmanacToast(newlyUnlocked[0]!);
+          if (almanacToastTimerRef.current) window.clearTimeout(almanacToastTimerRef.current);
+          almanacToastTimerRef.current = window.setTimeout(() => setAlmanacToast(null), 4600);
+        }
+      },
+      onFlyModeChange: (active) => {
+        setFlyMode(active);
+      },
+      onGrowthStateChange: (state) => {
+        setGrowthState(state);
+      },
+      onLibraryChange: (entries, currentId) => {
+        setLibraryEntries(entries);
+        setCurrentLibraryId(currentId);
+      },
+      onBrushChange: ({ length, mode }) => {
+        setBrushLength(length);
+        setBrushMode(mode);
+      },
     });
     engineRef.current = engine;
 
     return () => {
       if (photoHintTimerRef.current) window.clearTimeout(photoHintTimerRef.current);
       if (fileNoticeTimerRef.current) window.clearTimeout(fileNoticeTimerRef.current);
+      if (almanacToastTimerRef.current) window.clearTimeout(almanacToastTimerRef.current);
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
 
-  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Escape, M
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Escape, F, M
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -99,10 +140,14 @@ export default function App() {
         if (photoMode) {
           setPhotoMode(false);
           engineRef.current?.setPhotoMode(false);
+        } else if (flyMode) {
+          engineRef.current?.exitFlyMode();
         }
       } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        engineRef.current?.resetCameraView();
+        if (!flyMode) {
+          e.preventDefault();
+          engineRef.current?.resetCameraView();
+        }
       } else if (e.key === 'm' || e.key === 'M') {
         setMuted((prev) => {
           const next = !prev;
@@ -113,7 +158,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [photoMode]);
+  }, [photoMode, flyMode]);
 
   const handleSelectPalette = useCallback((next: PaletteId) => {
     setPalette(next);
@@ -123,6 +168,16 @@ export default function App() {
   const handleSelectToolMode = useCallback((mode: ToolMode) => {
     setToolMode(mode);
     engineRef.current?.setToolMode(mode);
+  }, []);
+
+  const handleBrushLengthChange = useCallback((length: number) => {
+    setBrushLength(length);
+    engineRef.current?.setBrushLength(length);
+  }, []);
+
+  const handleBrushModeChange = useCallback((mode: BrushGrowthMode) => {
+    setBrushMode(mode);
+    engineRef.current?.setBrushMode(mode);
   }, []);
 
   const handleEnvironmentSettingsChange = useCallback((update: Partial<BuildEnvironmentSettings>) => {
@@ -152,6 +207,14 @@ export default function App() {
       engineRef.current?.setMusicEnabled(next);
       return next;
     });
+  }, []);
+
+  const handleToggleFlyMode = useCallback(() => {
+    engineRef.current?.toggleFlyMode();
+  }, []);
+
+  const handleExitFlyMode = useCallback(() => {
+    engineRef.current?.exitFlyMode();
   }, []);
 
   const handleEnterPhotoMode = useCallback(() => {
@@ -185,12 +248,75 @@ export default function App() {
   }, []);
 
   const handleRandomIsland = useCallback(() => {
-    engineRef.current?.generateRandomIsland();
+    engineRef.current?.generateRandomIsland(true);
+  }, []);
+
+  const handleSkipGrowth = useCallback(() => {
+    engineRef.current?.skipGrowth();
   }, []);
 
   const handleClearIsland = useCallback(() => {
     engineRef.current?.clearIsland();
   }, []);
+
+  const handleShareLink = useCallback(async () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    try {
+      const url = engine.getShareUrl();
+      const hashIndex = url.indexOf('#');
+      if (hashIndex >= 0 && typeof window !== 'undefined') {
+        window.history.replaceState(null, '', url.slice(hashIndex));
+      }
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(url);
+        engine.playUiTap('save');
+        showFileNotice(`已复制江南短链（${url.slice(hashIndex).length} 字符），发给好友即可重现此城。`);
+      } else {
+        engine.playUiTap('save');
+        showFileNotice('分享短链已写入浏览器地址栏，直接复制地址栏即可分享。');
+      }
+    } catch {
+      showFileNotice('分享短链已写入地址栏，可直接复制分享。');
+    }
+  }, [showFileNotice]);
+
+  const handleSaveAsNewTown = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const saved = engine.saveTownAsNew();
+    if (saved) {
+      showFileNotice(`已收录新卷「${saved.name}」（${saved.blockCount} 块）。`);
+    } else {
+      showFileNotice('当前水面上尚未筑屋，请先添几块建筑再收录。', true);
+    }
+  }, [showFileNotice]);
+
+  const handleOpenLibraryTown = useCallback(
+    (id: string) => {
+      const ok = engineRef.current?.openLibraryTown(id);
+      if (ok) showFileNotice('已展开画卷。');
+    },
+    [showFileNotice],
+  );
+
+  const handleRenameLibraryTown = useCallback((id: string, name: string) => {
+    engineRef.current?.renameLibraryTown(id, name);
+  }, []);
+
+  const handleDeleteLibraryTown = useCallback((id: string) => {
+    engineRef.current?.deleteLibraryTown(id);
+  }, []);
+
+  const handleTryAlmanacRecipe = useCallback(
+    (entryId: string, name: string) => {
+      const ok = engineRef.current?.loadAlmanacRecipe(entryId);
+      if (ok) {
+        showFileNotice(`已试搭「${name}」范例（原有画卷已自动备份至我的画卷）。`);
+      }
+    },
+    [showFileNotice],
+  );
 
   const handleSaveIsland = useCallback(() => {
     const engine = engineRef.current;
@@ -221,22 +347,25 @@ export default function App() {
     engineRef.current?.playUiTap(variant);
   }, []);
 
-  const handleLoadIslandFile = useCallback(async (file: File) => {
-    const engine = engineRef.current;
-    if (!engine) {
-      showFileNotice('场景尚未准备好，暂时无法加载。', true);
-      return;
-    }
+  const handleLoadIslandFile = useCallback(
+    async (file: File) => {
+      const engine = engineRef.current;
+      if (!engine) {
+        showFileNotice('场景尚未准备好，暂时无法加载。', true);
+        return;
+      }
 
-    try {
-      const loaded = engine.importIslandText(await file.text());
-      if (!loaded) throw new Error('文件内容无法识别为有效存档。');
-      showFileNotice(`已加载「${file.name}」。`);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      showFileNotice(`加载失败：${detail}`, true);
-    }
-  }, [showFileNotice]);
+      try {
+        const loaded = engine.importIslandText(await file.text());
+        if (!loaded) throw new Error('文件内容无法识别为有效存档。');
+        showFileNotice(`已加载「${file.name}」。`);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        showFileNotice(`加载失败：${detail}`, true);
+      }
+    },
+    [showFileNotice],
+  );
 
   return (
     <main className="relative h-full w-full overflow-hidden">
@@ -251,9 +380,12 @@ export default function App() {
       <HudOverlay
         palette={palette}
         toolMode={toolMode}
+        brushLength={brushLength}
+        brushMode={brushMode}
         muted={muted}
         musicEnabled={musicEnabled}
         photoMode={photoMode}
+        flyMode={flyMode}
         showPhotoHint={showPhotoHint}
         blockCount={blockCount}
         canUndo={canUndo}
@@ -263,20 +395,37 @@ export default function App() {
         fileNotice={fileNotice}
         environmentSettings={environmentSettings}
         ambienceVolume={ambienceVolume}
+        almanacUnlockedIds={almanacUnlockedIds}
+        almanacToast={almanacToast}
+        libraryEntries={libraryEntries}
+        currentLibraryId={currentLibraryId}
+        growthState={growthState}
         onAmbienceVolumeChange={handleAmbienceVolumeChange}
         onSelectPalette={handleSelectPalette}
         onSelectToolMode={handleSelectToolMode}
+        onBrushLengthChange={handleBrushLengthChange}
+        onBrushModeChange={handleBrushModeChange}
         onEnvironmentSettingsChange={handleEnvironmentSettingsChange}
         onToggleMute={handleToggleMute}
         onToggleMusic={handleToggleMusic}
+        onToggleFlyMode={handleToggleFlyMode}
+        onExitFlyMode={handleExitFlyMode}
         onEnterPhotoMode={handleEnterPhotoMode}
         onExitPhotoMode={handleExitPhotoMode}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onRandomIsland={handleRandomIsland}
+        onSkipGrowth={handleSkipGrowth}
         onClearIsland={handleClearIsland}
         onSaveIsland={handleSaveIsland}
         onLoadIslandFile={handleLoadIslandFile}
+        onShareLink={handleShareLink}
+        onSaveAsNewTown={handleSaveAsNewTown}
+        onOpenLibraryTown={handleOpenLibraryTown}
+        onRenameLibraryTown={handleRenameLibraryTown}
+        onDeleteLibraryTown={handleDeleteLibraryTown}
+        onTryAlmanacRecipe={handleTryAlmanacRecipe}
+        onDismissAlmanacToast={() => setAlmanacToast(null)}
         onUiTap={handleUiTap}
       />
     </main>

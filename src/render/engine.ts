@@ -61,10 +61,41 @@ import {
   WILDLIFE_CAPS,
   evaluateWildlifePlan,
   sampleBoatRoute,
-  sampleWalkerPath,
   type WildlifePerch,
   type WildlifePlan,
 } from '../skeleton/wildlife';
+import {
+  buildShareUrl,
+  decodeIslandShareCode,
+  encodeIslandShareCode,
+  extractShareCodeFromHash,
+} from '../game/shareCodec';
+import { TownLibraryManager, type SavedTownEntry } from '../game/townLibrary';
+import { ALMANAC_ENTRIES, AlmanacCollector, type AlmanacEntry } from '../game/almanac';
+import { TownGrowthPlayer, orderVoxelsForGrowth } from '../game/townGrowth';
+import { clampBrushLength, planVoxelRun, type BrushGrowthMode } from '../game/brushRun';
+import { GestureStateMachine, type GestureEvent } from '../game/gestureMachine';
+import {
+  WalkerCrowdSimulator,
+  evaluateHomeOccupancy,
+  type HomeOccupancySnapshot,
+} from '../game/walkerCrowd';
+import {
+  applyFlyLookDelta,
+  buildFlySolidMap,
+  computeFlyEntryPose,
+  computeFlyFov,
+  getFlyBasis,
+  stepFlyPose,
+  type FlyInputState,
+  type FlyPose,
+  type FlySolidMap,
+} from './flyCamera';
+import {
+  QualityGovernor,
+  detectInitialQualityIndex,
+  type QualityTier,
+} from './qualityGovernor';
 import {
   buildMiniatureLook,
   miniatureDetailUniforms,
@@ -143,9 +174,6 @@ interface VoxelCoord {
 /** v2 支持第 0 层台基 + 6 层楼，共 7 层（y = 0..6） */
 const V2_MAX_LAYERS = 7;
 
-/** 移动距离严格 < 6px 算点击，>= 6px 算拖动旋转视角（docs/03 第 4 节） */
-const CLICK_DRAG_THRESHOLD_PX = 6;
-
 function voxelLayerYRange(yLayer: number): [number, number] {
   if (yLayer === 0) {
     return [0, PLINTH_HEIGHT];
@@ -166,11 +194,27 @@ export interface EngineStats {
   canRedo: boolean;
   undoCount: number;
   redoCount: number;
+  almanacUnlockedCount?: number;
+  occupiedHomes?: number;
+  totalHomes?: number;
+  qualityTier?: QualityTier['id'];
+}
+
+export interface GrowthStateSnapshot {
+  active: boolean;
+  progress: number;
+  remaining: number;
+  total: number;
 }
 
 export interface EngineCallbacks {
   onStatsChange: (stats: EngineStats) => void;
   onEnvironmentSync?: (settings: BuildEnvironmentSettings) => void;
+  onAlmanacChange?: (unlockedIds: string[], newlyUnlocked: AlmanacEntry[]) => void;
+  onFlyModeChange?: (active: boolean) => void;
+  onGrowthStateChange?: (state: GrowthStateSnapshot) => void;
+  onLibraryChange?: (entries: SavedTownEntry[], currentId: string | null) => void;
+  onBrushChange?: (brush: { length: number; mode: BrushGrowthMode }) => void;
 }
 
 interface PlacementPulse {
@@ -399,12 +443,61 @@ export class JiangnanEngine {
   private camRightScratch = new THREE.Vector3();
   private camForwardScratch = new THREE.Vector3();
 
-  // Interaction
+  // Interaction & Gestures
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
-  private pointerDownPos = { x: 0, y: 0, button: 0 };
-  private isPointerDown = false;
   private lastHoverRaycast = 0;
+  private gestureMachine = new GestureStateMachine();
+  private brushLength = 1;
+  private brushMode: BrushGrowthMode = 'line';
+  private paintStrokeActive = false;
+  private paintStrokeBefore: VoxelData[] = [];
+  private paintStrokeAfter: VoxelData[] = [];
+  private paintStrokeVisited = new Set<string>();
+
+  // 9 Ported Systems: Quality, Almanac, Town Library, Growth Player, Fly Mode, Walker Crowd
+  private gpuRendererLabel = '';
+  private qualityGovernor!: QualityGovernor;
+  private almanac!: AlmanacCollector;
+  private townLibrary!: TownLibraryManager;
+  private growthPlayer = new TownGrowthPlayer();
+  private lastGrowthDressCostMs = 0;
+  private walkerCrowd = new WalkerCrowdSimulator();
+  private lastHomeOccupancy: HomeOccupancySnapshot = {
+    totalHomes: 0,
+    occupiedHomes: 0,
+    residentsIndoors: 0,
+    litMassIds: [],
+  };
+
+  // Street-Level Fly Mode ("入画漫游")
+  private flyMode = false;
+  private flyPose: FlyPose | null = null;
+  private flySolids: FlySolidMap | null = null;
+  private flyInput: FlyInputState = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    fast: false,
+  };
+  private flyLookPointerId: number | null = null;
+  private flyLookLast = { x: 0, y: 0 };
+  private flySavedOrbit: { pos: THREE.Vector3; target: THREE.Vector3; fov: number } | null = null;
+  private flyTransition: {
+    mode: 'enter' | 'exit';
+    elapsed: number;
+    duration: number;
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromLook: THREE.Vector3;
+    toLook: THREE.Vector3;
+    fromFov: number;
+    toFov: number;
+  } | null = null;
+  private flyLookTargetScratch = new THREE.Vector3();
 
   // Lifecycle
   private frameId = 0;
@@ -422,6 +515,20 @@ export class JiangnanEngine {
     this.manualClock = options?.manualClock ?? capture;
 
     this.isSoftwareGl = this.detectSoftwareGl();
+    const initialTierIndex = detectInitialQualityIndex({
+      gpuRenderer: this.gpuRendererLabel,
+      isSoftwareGl: this.isSoftwareGl,
+      deviceMemoryGb:
+        typeof navigator !== 'undefined' && 'deviceMemory' in navigator
+          ? Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory)
+          : undefined,
+    });
+    this.qualityGovernor = new QualityGovernor(initialTierIndex, {
+      locked: capture || this.isSoftwareGl,
+      nowMs: performance.now(),
+    });
+    this.almanac = new AlmanacCollector(capture ? null : undefined);
+    this.townLibrary = new TownLibraryManager({ storage: capture ? null : undefined });
 
     // 1. Renderer — Cinema-grade miniature pipeline
     this.renderer = new THREE.WebGLRenderer({
@@ -603,10 +710,42 @@ export class JiangnanEngine {
     this.scene.add(this.sparrowRoot);
     this.scene.add(this.smokeRoot);
 
-    // 12. Load the local build or the starter island.
+    // 12. Load shared URL hash (#town=...) > local storage > starter demo island.
     let initialVoxels: VoxelGrid | null = null;
     let migratedLegacySave = false;
-    if (!capture) {
+    let loadedFromShareHash = false;
+    if (!capture && typeof window !== 'undefined') {
+      const shareCode = extractShareCodeFromHash(window.location.hash);
+      if (shareCode) {
+        try {
+          const decoded = decodeIslandShareCode(shareCode);
+          this.islandSeed = decoded.seed;
+          this.quadGrid = createV2Grid(decoded.seed, decoded.chunks);
+          this.rebuildSubtleWaterGrid();
+          this.rebuildWaterPickPlane();
+          const filtered: VoxelGrid = new Map();
+          for (const voxel of decoded.voxels.values()) {
+            if (this.inV2Bounds(voxel.quadId, voxel.y)) {
+              filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
+            }
+          }
+          if (filtered.size > 0) {
+            initialVoxels = filtered;
+            loadedFromShareHash = true;
+            if (decoded.timeOfDay > 0) {
+              this.environmentSettings = applyTimeOfDayDefaults(
+                this.environmentSettings,
+                decoded.timeOfDay,
+              );
+              this.updateKeyLightPosition();
+            }
+          }
+        } catch {
+          // 忽略损坏的分享链接，自动回退至本地存档或默认水乡
+        }
+      }
+    }
+    if (!capture && !loadedFromShareHash) {
       const saved = loadIslandFromStorage();
       if (saved) {
         migratedLegacySave = saved.version !== 4;
@@ -646,10 +785,26 @@ export class JiangnanEngine {
     }
     if (typeof document !== 'undefined') {
       document.body.dataset.timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay).key;
+      document.body.dataset.flyMode = 'false';
     }
     this.callbacks.onEnvironmentSync?.(this.environmentSettings);
     this.loadIsland(initialVoxels ?? createV2DemoIsland(this.quadGrid), false);
-    if (migratedLegacySave) this.persistCurrentIsland();
+    if (!capture) {
+      if (migratedLegacySave || loadedFromShareHash) {
+        this.persistCurrentIsland();
+      }
+      if (this.townLibrary.list().length === 0 && this.grid.size > 0) {
+        this.townLibrary.saveCurrent(
+          this.grid,
+          this.islandSeed,
+          getInfiniteGridChunkKeys(this.quadGrid),
+          this.environmentSettings.timeOfDay,
+          { name: loadedFromShareHash ? '受赠江南卷' : '初见江南' },
+        );
+      }
+    }
+    this.emitAlmanacState([]);
+    this.emitLibraryState();
 
     // 13. GPU-Only Post-Processing (UnrealBloomPass for Night + Tilt-Shift Vignette + OutputPass)
     if (!this.isSoftwareGl) {
@@ -687,10 +842,14 @@ export class JiangnanEngine {
   private detectSoftwareGl(): boolean {
     const probe = document.createElement('canvas');
     const gl = probe.getContext('webgl2');
-    if (!gl) return true;
+    if (!gl) {
+      this.gpuRendererLabel = 'software';
+      return true;
+    }
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param));
+    this.gpuRendererLabel = gpu;
     gl.getExtension('WEBGL_lose_context')?.loseContext();
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   }
@@ -701,6 +860,7 @@ export class JiangnanEngine {
 
     // Multi-pass ink outlines for the building view.
     this.inkLinePass = new InkLinePass(this.scene, this.camera, this.worldGroup, w, h);
+    this.inkLinePass.setInkScale(this.qualityGovernor.getTier().inkScale);
     this.composer.addPass(this.inkLinePass);
 
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.0, 0.52, 0.8);
@@ -961,14 +1121,28 @@ export class JiangnanEngine {
 
   private persistCurrentIsland(): void {
     if (isCaptureMode()) return;
+    const chunks = getInfiniteGridChunkKeys(this.quadGrid);
     saveIslandToStorage(
       this.grid,
       this.islandSeed,
       undefined,
       undefined,
-      getInfiniteGridChunkKeys(this.quadGrid),
+      chunks,
       this.environmentSettings.timeOfDay,
     );
+    if (this.grid.size > 0 && !this.growthPlayer.active) {
+      const activeId = this.townLibrary.getCurrentId();
+      const activeEntry = activeId ? this.townLibrary.list().find((e) => e.id === activeId) : null;
+      const thumb = activeEntry && activeEntry.thumbnail ? undefined : this.captureThumbnailDataUrl();
+      this.townLibrary.saveCurrent(
+        this.grid,
+        this.islandSeed,
+        chunks,
+        this.environmentSettings.timeOfDay,
+        thumb !== undefined ? { thumbnail: thumb } : undefined,
+      );
+      this.emitLibraryState();
+    }
   }
 
   private emitStats(): void {
@@ -978,6 +1152,27 @@ export class JiangnanEngine {
       canRedo: this.history.canRedo,
       undoCount: this.history.undoCount,
       redoCount: this.history.redoCount,
+      almanacUnlockedCount: this.almanac.getUnlockedIds().length,
+      occupiedHomes: this.lastHomeOccupancy.occupiedHomes,
+      totalHomes: this.lastHomeOccupancy.totalHomes,
+      qualityTier: this.qualityGovernor.getTier().id,
+    });
+  }
+
+  private emitAlmanacState(newlyUnlocked: AlmanacEntry[]): void {
+    this.callbacks.onAlmanacChange?.(this.almanac.getUnlockedIds(), newlyUnlocked);
+  }
+
+  private emitLibraryState(): void {
+    this.callbacks.onLibraryChange?.(this.townLibrary.list(), this.townLibrary.getCurrentId());
+  }
+
+  private emitGrowthState(): void {
+    this.callbacks.onGrowthStateChange?.({
+      active: this.growthPlayer.active,
+      progress: this.growthPlayer.progress,
+      remaining: this.growthPlayer.remaining,
+      total: this.growthPlayer.total,
     });
   }
 
@@ -1124,6 +1319,7 @@ export class JiangnanEngine {
   private rebuildWildlife(skeleton: Skeleton, lifeProps: readonly LifeProp[], seedInitialPerches: boolean): void {
     this.wildlifeHasIsland = skeleton.plinths.length > 0 || skeleton.roofs.length > 0;
     this.wildlifePlan = evaluateWildlifePlan(skeleton, lifeProps, this.islandSeed);
+    this.walkerCrowd.setRoutes(this.wildlifePlan.umbrellaWalkers);
 
     // 校验现有已停歇的麻雀与白鹭：若原停歇点仍存在则平滑衔接，否则惊飞起飞
     for (const bird of this.birds) {
@@ -1498,27 +1694,29 @@ export class JiangnanEngine {
       }
     }
 
-    // 4) 撑油纸伞行人（11..12）：连通空台基临水步道/近桥青石巷缓步往返
+    // 4) 撑油纸伞行人（11..12）：距离驱动防滑步 + 迎面靠右避让 + 落块回头驻足围观
     const walkerBaseSlot = boatBaseSlot + WILDLIFE_CAPS.driftingBoats;
+    const walkerAgents = this.walkerCrowd.step(dt);
     for (let i = 0; i < WILDLIFE_CAPS.umbrellaWalkers; i++) {
+      const agent = walkerAgents[i];
       const path = this.wildlifePlan.umbrellaWalkers[i];
       const slot = walkerBaseSlot + i;
       // 深夜行人归家（仅保留 1 位夜行或更安静，暮晨午全显）
-      if (!path || (this.nightFactor > 0.72 && i > 0)) {
+      if (!agent || !path || (this.nightFactor > 0.72 && i > 0)) {
         this.livingWorld.hideInstance(slot);
         continue;
       }
-      const pose = sampleWalkerPath(path, this.elapsedTime);
-      _livingPos.set(pose.pos.x, pose.pos.y, pose.pos.z);
-      _livingRot.set(0, pose.heading, 0);
+      _livingPos.set(agent.x, agent.y, agent.z);
+      // 落块围观时微微侧仰油纸伞望向新屋
+      _livingRot.set(-agent.gazeWeight * 0.14, agent.yaw, agent.gazeWeight * 0.08);
       this.livingWorld.setInstance(
         slot,
         LIVING_SPECIES.UMBRELLA_WALKER,
         _livingPos,
         _livingRot,
         path.scale,
-        pose.stridePhase,
-        pose.walking,
+        agent.stridePhase,
+        agent.walking,
         path.variant === 1 ? _livingTintWalkerAlt : _livingTintDefault,
       );
     }
@@ -1721,7 +1919,20 @@ export class JiangnanEngine {
     }
     this.soundStreets = streetAnchors;
 
-    // 7. 统计奇观解锁并通知 HUD
+    // 7. 统计奇观解锁、营造图鉴解锁、飞行碰撞盒与归家在室状态
+    this.flySolids = buildFlySolidMap(
+      this.quadGrid,
+      this.grid,
+      this.islandBounds.centerX,
+      this.islandBounds.centerZ,
+      this.islandBounds.radiusXZ,
+    );
+    this.lastHomeOccupancy = evaluateHomeOccupancy(
+      skeleton,
+      this.environmentSettings.timeOfDay,
+      this.walkerCrowd.getAgents().length,
+    );
+
     const activeWonders = this.extractWondersFromSkeleton(skeleton);
     const newlyUnlocked: WonderId[] = [];
     for (const w of activeWonders) {
@@ -1731,9 +1942,14 @@ export class JiangnanEngine {
       }
     }
 
+    const newlyUnlockedAlmanac = this.almanac.observeSkeleton(skeleton);
+    if (newlyUnlockedAlmanac.length > 0) {
+      this.emitAlmanacState(newlyUnlockedAlmanac);
+    }
+
     this.emitStats();
 
-    if (announceNewWonders && newlyUnlocked.length > 0) {
+    if (announceNewWonders && (newlyUnlocked.length > 0 || newlyUnlockedAlmanac.length > 0)) {
       this.audio.playWonderUnlock();
     }
   }
@@ -1761,7 +1977,18 @@ export class JiangnanEngine {
     }
   }
 
-  public generateRandomIsland(): void {
+  public generateRandomIsland(animateGrowth = true): void {
+    this.stopGrowth();
+    if (this.grid.size > 0 && !isCaptureMode()) {
+      this.townLibrary.backupAndDetach(
+        this.grid,
+        this.islandSeed,
+        getInfiniteGridChunkKeys(this.quadGrid),
+        this.environmentSettings.timeOfDay,
+        this.captureThumbnailDataUrl(),
+      );
+      this.emitLibraryState();
+    }
     this.seedCounter += 1;
     const seed = (V2_DEFAULT_SEED + this.seedCounter * 9973) >>> 0;
     this.islandSeed = seed;
@@ -1770,12 +1997,123 @@ export class JiangnanEngine {
     this.quadGrid = createV2Grid(seed);
     this.rebuildSubtleWaterGrid();
     this.rebuildWaterPickPlane();
-    this.loadIsland(createV2RandomIsland(this.quadGrid, seed), true);
+    const generated = createV2RandomIsland(this.quadGrid, seed);
+
+    const targetBounds = computeIslandBounds(generated, this.quadGrid);
+    if (animateGrowth && !this.manualClock && generated.size > 0) {
+      this.loadIsland(new Map(), false);
+      this.frameCameraToBounds(targetBounds, 0);
+      const ordered = orderVoxelsForGrowth(this.quadGrid, generated);
+      this.growthPlayer.start(ordered);
+      this.emitGrowthState();
+      this.spawnRipple(targetBounds.centerX, targetBounds.centerZ, 5.4, 1.15);
+      return;
+    }
+
+    this.loadIsland(generated, true);
+    this.frameCameraToBounds(targetBounds, 0.45);
     this.persistCurrentIsland();
   }
 
+  public skipGrowth(): void {
+    if (!this.growthPlayer.active) return;
+    const rest = this.growthPlayer.skip();
+    if (rest.length > 0) {
+      const ops: EditOp[] = [];
+      for (const v of rest) {
+        const key = coordKey(v.quadId, v.y);
+        if (!this.inV2Bounds(v.quadId, v.y) || this.grid.has(key)) continue;
+        const voxel: VoxelData = { ...v, placedAt: this.elapsedTime };
+        this.grid.set(key, voxel);
+        ops.push({
+          type: 'add',
+          quadId: voxel.quadId,
+          y: voxel.y,
+          palette: voxel.palette,
+          placedAt: voxel.placedAt,
+        });
+      }
+      if (ops.length > 0) {
+        this.skeletonSession.applyEdits(this.grid, ops);
+        this.rebuildWorldFromSkeleton(false);
+      }
+    }
+    this.audio.playUiTap('preset');
+    this.persistCurrentIsland();
+    this.emitGrowthState();
+  }
+
+  public stopGrowth(): void {
+    if (!this.growthPlayer.active) return;
+    this.growthPlayer.stop();
+    this.emitGrowthState();
+  }
+
+  private stepGrowthAnimation(): void {
+    if (!this.growthPlayer.active) return;
+    const nowMs = performance.now();
+    const ops: EditOp[] = [];
+    let lastSoundQuad: QuadCell | null = null;
+    let lastSoundY = 0;
+
+    const result = this.growthPlayer.tick(
+      nowMs,
+      (v) => {
+        const key = coordKey(v.quadId, v.y);
+        if (!this.inV2Bounds(v.quadId, v.y) || this.grid.has(key)) return;
+        const voxel: VoxelData = { ...v, placedAt: this.elapsedTime };
+        this.grid.set(key, voxel);
+        ops.push({
+          type: 'add',
+          quadId: voxel.quadId,
+          y: voxel.y,
+          palette: voxel.palette,
+          placedAt: voxel.placedAt,
+        });
+        this.registerCellAnim(voxel.quadId, voxel.y, 1);
+        const q = this.quadGrid.quads[voxel.quadId];
+        if (q) {
+          lastSoundQuad = q;
+          lastSoundY = voxel.y;
+          if (voxel.y === 0) this.spawnWaterImpact(q.center.x, q.center.z, 0.55);
+        }
+      },
+      this.lastGrowthDressCostMs,
+    );
+
+    if (ops.length > 0) {
+      this.skeletonSession.applyEdits(this.grid, ops);
+      if (lastSoundQuad) {
+        const sq: QuadCell = lastSoundQuad;
+        this.audio.playPlace(lastSoundY, this.computeSpatialAt(sq.center.x, lastSoundY, sq.center.z));
+      }
+    }
+
+    if (result.dressNow || result.done) {
+      const rebuildStart = performance.now();
+      this.rebuildWorldFromSkeleton(false);
+      this.lastGrowthDressCostMs = performance.now() - rebuildStart;
+    }
+
+    if (result.done) {
+      this.persistCurrentIsland();
+    }
+    this.emitGrowthState();
+  }
+
   public clearIsland(): void {
+    this.stopGrowth();
     if (this.grid.size === 0) return;
+    if (!isCaptureMode()) {
+      this.townLibrary.backupAndDetach(
+        this.grid,
+        this.islandSeed,
+        getInfiniteGridChunkKeys(this.quadGrid),
+        this.environmentSettings.timeOfDay,
+        this.captureThumbnailDataUrl(),
+      );
+      this.emitLibraryState();
+    }
     this.audio.playDemolish(0, this.computeSpatialAt(this.islandBounds.centerX, 0, this.islandBounds.centerZ));
     this.history.recordClear(this.grid);
     this.grid = new Map();
@@ -1904,6 +2242,17 @@ export class JiangnanEngine {
       throw new Error('存档中包含超出有效画布范围的体素坐标，未加载。');
     }
 
+    this.stopGrowth();
+    if (this.grid.size > 0 && !isCaptureMode()) {
+      this.townLibrary.backupAndDetach(
+        this.grid,
+        this.islandSeed,
+        getInfiniteGridChunkKeys(this.quadGrid),
+        this.environmentSettings.timeOfDay,
+        this.captureThumbnailDataUrl(),
+      );
+      this.emitLibraryState();
+    }
     this.islandSeed = loaded.seed;
     this.quadGrid = nextQuadGrid;
     this.environmentSettings = applyTimeOfDayDefaults(this.environmentSettings, loaded.timeOfDay);
@@ -1981,10 +2330,17 @@ export class JiangnanEngine {
   /**
    * B7 相机复位：在 0.5 秒内平滑回到能完整看到整座岛的位置（双击空白水面或按 F 键触发）
    */
+  private frameCameraToBounds(
+    bounds: ReturnType<typeof computeIslandBounds>,
+    durationSec: number = CAMERA_LIMITS.resetDurationSec,
+  ): void {
+    const goal = computeResetCameraPose(bounds, this.camera.fov, this.camera.aspect);
+    this.cameraResetAnim.start(this.camera.position, this.controls.target, goal, durationSec);
+  }
+
   public resetCameraView(durationSec: number = CAMERA_LIMITS.resetDurationSec): void {
     this.islandBounds = computeIslandBounds(this.grid, this.quadGrid);
-    const goal = computeResetCameraPose(this.islandBounds, this.camera.fov, this.camera.aspect);
-    this.cameraResetAnim.start(this.camera.position, this.controls.target, goal, durationSec);
+    this.frameCameraToBounds(this.islandBounds, durationSec);
     this.audio.playUiTap('reset');
   }
 
@@ -2056,6 +2412,356 @@ export class JiangnanEngine {
     }
   }
 
+  // =========================================================================
+  // 1) 超短 URL 分享与「我的画卷」多岛画廊
+  // =========================================================================
+
+  public getShareCode(): string {
+    return encodeIslandShareCode(
+      this.grid,
+      this.islandSeed,
+      getInfiniteGridChunkKeys(this.quadGrid),
+      this.environmentSettings.timeOfDay,
+    );
+  }
+
+  public getShareUrl(): string {
+    const base = typeof window !== 'undefined' ? window.location.href : 'https://pocket-jiangnan.app/';
+    return buildShareUrl(base, this.getShareCode());
+  }
+
+  public loadFromShareCode(code: string): boolean {
+    const decoded = decodeIslandShareCode(code);
+    const nextQuadGrid = createV2Grid(decoded.seed, decoded.chunks);
+    const filtered: VoxelGrid = new Map();
+    for (const voxel of decoded.voxels.values()) {
+      if (
+        Number.isInteger(voxel.quadId) &&
+        voxel.quadId >= 0 &&
+        voxel.quadId < nextQuadGrid.quads.length &&
+        Number.isInteger(voxel.y) &&
+        voxel.y >= 0 &&
+        voxel.y < V2_MAX_LAYERS
+      ) {
+        filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
+      }
+    }
+    this.stopGrowth();
+    if (this.grid.size > 0 && !isCaptureMode()) {
+      this.townLibrary.backupAndDetach(
+        this.grid,
+        this.islandSeed,
+        getInfiniteGridChunkKeys(this.quadGrid),
+        this.environmentSettings.timeOfDay,
+        this.captureThumbnailDataUrl(),
+      );
+    }
+    this.islandSeed = decoded.seed;
+    this.quadGrid = nextQuadGrid;
+    this.environmentSettings = applyTimeOfDayDefaults(this.environmentSettings, decoded.timeOfDay);
+    this.updateKeyLightPosition();
+    if (typeof document !== 'undefined') {
+      document.body.dataset.timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay).key;
+    }
+    this.callbacks.onEnvironmentSync?.(this.environmentSettings);
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.history.clear();
+    this.loadIsland(filtered, false);
+    this.persistCurrentIsland();
+    this.emitLibraryState();
+    this.audio.playUiTap('save');
+    return true;
+  }
+
+  public captureThumbnailDataUrl(): string | null {
+    if (typeof document === 'undefined' || this.disposed) return null;
+    try {
+      // 在同一帧立即渲染后抓取缩略图，无需开启 preserveDrawingBuffer 损耗性能
+      if (this.composer) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+      const thumb = document.createElement('canvas');
+      thumb.width = 240;
+      thumb.height = 140;
+      const ctx = thumb.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(this.renderer.domElement, 0, 0, thumb.width, thumb.height);
+      return thumb.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return null;
+    }
+  }
+
+  public getTownLibrary(): { entries: SavedTownEntry[]; currentId: string | null } {
+    return {
+      entries: this.townLibrary.list(),
+      currentId: this.townLibrary.getCurrentId(),
+    };
+  }
+
+  public saveTownAsNew(name?: string): SavedTownEntry | null {
+    if (this.grid.size === 0) return null;
+    const saved = this.townLibrary.saveCurrent(
+      this.grid,
+      this.islandSeed,
+      getInfiniteGridChunkKeys(this.quadGrid),
+      this.environmentSettings.timeOfDay,
+      {
+        name,
+        thumbnail: this.captureThumbnailDataUrl(),
+        forceNew: true,
+      },
+    );
+    if (saved) {
+      this.audio.playUiTap('save');
+      this.emitLibraryState();
+    }
+    return saved;
+  }
+
+  public openLibraryTown(id: string): boolean {
+    if (this.grid.size > 0 && id !== this.townLibrary.getCurrentId() && !isCaptureMode()) {
+      this.townLibrary.saveCurrent(
+        this.grid,
+        this.islandSeed,
+        getInfiniteGridChunkKeys(this.quadGrid),
+        this.environmentSettings.timeOfDay,
+        { thumbnail: this.captureThumbnailDataUrl() },
+      );
+    }
+    const opened = this.townLibrary.open(id);
+    if (!opened) return false;
+    this.stopGrowth();
+    const { payload } = opened;
+    const nextQuadGrid = createV2Grid(payload.seed, payload.chunks);
+    const filtered: VoxelGrid = new Map();
+    for (const voxel of payload.voxels.values()) {
+      if (
+        Number.isInteger(voxel.quadId) &&
+        voxel.quadId >= 0 &&
+        voxel.quadId < nextQuadGrid.quads.length &&
+        Number.isInteger(voxel.y) &&
+        voxel.y >= 0 &&
+        voxel.y < V2_MAX_LAYERS
+      ) {
+        filtered.set(coordKey(voxel.quadId, voxel.y), voxel);
+      }
+    }
+    this.islandSeed = payload.seed;
+    this.quadGrid = nextQuadGrid;
+    this.environmentSettings = applyTimeOfDayDefaults(this.environmentSettings, payload.timeOfDay);
+    this.updateKeyLightPosition();
+    if (typeof document !== 'undefined') {
+      document.body.dataset.timeOfDay = getTimeOfDayState(this.environmentSettings.timeOfDay).key;
+    }
+    this.callbacks.onEnvironmentSync?.(this.environmentSettings);
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.history.clear();
+    this.loadIsland(filtered, false);
+    this.persistCurrentIsland();
+    this.resetCameraView(0.45);
+    this.emitLibraryState();
+    this.audio.playUiTap('preset');
+    return true;
+  }
+
+  public renameLibraryTown(id: string, name: string): boolean {
+    const ok = this.townLibrary.rename(id, name);
+    if (ok) this.emitLibraryState();
+    return ok;
+  }
+
+  public deleteLibraryTown(id: string): boolean {
+    const ok = this.townLibrary.remove(id);
+    if (ok) {
+      this.audio.playUiTap();
+      this.emitLibraryState();
+    }
+    return ok;
+  }
+
+  // =========================================================================
+  // 2) 江南营造「图鉴与范例试搭」
+  // =========================================================================
+
+  public getAlmanacUnlockedIds(): string[] {
+    return this.almanac.getUnlockedIds();
+  }
+
+  public loadAlmanacRecipe(entryId: string): boolean {
+    const entry = ALMANAC_ENTRIES.find((item) => item.id === entryId);
+    if (!entry) return false;
+    this.stopGrowth();
+    if (this.grid.size > 0 && !isCaptureMode()) {
+      this.townLibrary.backupAndDetach(
+        this.grid,
+        this.islandSeed,
+        getInfiniteGridChunkKeys(this.quadGrid),
+        this.environmentSettings.timeOfDay,
+        this.captureThumbnailDataUrl(),
+      );
+      this.emitLibraryState();
+    }
+    this.islandSeed = V2_DEFAULT_SEED;
+    this.quadGrid = createV2Grid(V2_DEFAULT_SEED);
+    this.rebuildSubtleWaterGrid();
+    this.rebuildWaterPickPlane();
+    this.history.clear();
+    const recipeVoxels = entry.buildRecipe(this.quadGrid);
+    this.loadIsland(recipeVoxels, true);
+    this.resetCameraView(0.45);
+    this.persistCurrentIsland();
+    this.audio.playUiTap('preset');
+    return true;
+  }
+
+  // =========================================================================
+  // 3) 连续笔刷长度 (1..6) 与模式
+  // =========================================================================
+
+  public setBrushLength(length: number): void {
+    const next = clampBrushLength(length);
+    if (next === this.brushLength) return;
+    this.brushLength = next;
+    this.audio.playUiTap();
+    this.callbacks.onBrushChange?.({ length: this.brushLength, mode: this.brushMode });
+  }
+
+  public setBrushMode(mode: BrushGrowthMode): void {
+    if (mode === this.brushMode) return;
+    this.brushMode = mode;
+    this.audio.playUiTap();
+    this.callbacks.onBrushChange?.({ length: this.brushLength, mode: this.brushMode });
+  }
+
+  public getBrushState(): { length: number; mode: BrushGrowthMode } {
+    return { length: this.brushLength, mode: this.brushMode };
+  }
+
+  // =========================================================================
+  // 4) 「入画漫游」街巷飞行视角（Dolly-Zoom 进退 + 建筑/水面碰撞）
+  // =========================================================================
+
+  public isFlyMode(): boolean {
+    return this.flyMode;
+  }
+
+  public enterFlyMode(): void {
+    if (this.flyMode) return;
+    this.cameraResetAnim.cancel();
+    this.hoverPreview.hide();
+    this.waterGridOverlay?.setCursor(0, 0, false, true);
+
+    if (!this.flySolids) {
+      this.flySolids = buildFlySolidMap(
+        this.quadGrid,
+        this.grid,
+        this.islandBounds.centerX,
+        this.islandBounds.centerZ,
+        this.islandBounds.radiusXZ,
+      );
+    }
+
+    this.flySavedOrbit = {
+      pos: this.camera.position.clone(),
+      target: this.controls.target.clone(),
+      fov: this.camera.fov,
+    };
+
+    const entry = computeFlyEntryPose(
+      this.camera.position,
+      this.controls.target,
+      this.flySolids,
+      this.camera.aspect,
+    );
+    const basis = getFlyBasis(entry);
+    const toLook = new THREE.Vector3(
+      entry.x + basis.forward[0] * 6,
+      entry.y + basis.forward[1] * 6,
+      entry.z + basis.forward[2] * 6,
+    );
+
+    this.flyMode = true;
+    this.flyPose = entry;
+    this.controls.enabled = false;
+    this.flyTransition = {
+      mode: 'enter',
+      elapsed: 0,
+      duration: 0.55,
+      fromPos: this.camera.position.clone(),
+      toPos: new THREE.Vector3(entry.x, entry.y, entry.z),
+      fromLook: this.controls.target.clone(),
+      toLook,
+      fromFov: this.camera.fov,
+      toFov: entry.fov,
+    };
+
+    if (typeof document !== 'undefined') {
+      document.body.dataset.flyMode = 'true';
+    }
+    this.audio.playUiTap('photo');
+    this.callbacks.onFlyModeChange?.(true);
+  }
+
+  public exitFlyMode(): void {
+    if (!this.flyMode) return;
+    this.flyMode = false;
+    this.flyLookPointerId = null;
+    this.flyInput = {
+      forward: false,
+      backward: false,
+      left: false,
+      right: false,
+      up: false,
+      down: false,
+      fast: false,
+    };
+
+    const currentLook = new THREE.Vector3();
+    this.camera.getWorldDirection(currentLook);
+    currentLook.multiplyScalar(6).add(this.camera.position);
+
+    const fallbackPose = computeResetCameraPose(this.islandBounds, 30, this.camera.aspect);
+    const toPos = this.flySavedOrbit
+      ? this.flySavedOrbit.pos.clone()
+      : new THREE.Vector3(fallbackPose.position.x, fallbackPose.position.y, fallbackPose.position.z);
+    const toLook = this.flySavedOrbit
+      ? this.flySavedOrbit.target.clone()
+      : new THREE.Vector3(fallbackPose.target.x, fallbackPose.target.y, fallbackPose.target.z);
+    const toFov = this.flySavedOrbit?.fov ?? 30;
+
+    this.controls.target.copy(toLook);
+    this.flyTransition = {
+      mode: 'exit',
+      elapsed: 0,
+      duration: 0.45,
+      fromPos: this.camera.position.clone(),
+      toPos,
+      fromLook: currentLook,
+      toLook,
+      fromFov: this.camera.fov,
+      toFov,
+    };
+
+    if (typeof document !== 'undefined') {
+      document.body.dataset.flyMode = 'false';
+    }
+    this.audio.playUiTap('reset');
+    this.callbacks.onFlyModeChange?.(false);
+  }
+
+  public toggleFlyMode(): void {
+    if (this.flyMode) {
+      this.exitFlyMode();
+    } else {
+      this.enterFlyMode();
+    }
+  }
+
   /**
    * Computes exact irregular-quad raycast target for building or demolishing.
    */
@@ -2123,7 +2829,16 @@ export class JiangnanEngine {
     return null;
   }
 
-  private performAction(clientX: number, clientY: number, action: ToolMode): void {
+  private performAction(
+    clientX: number,
+    clientY: number,
+    action: ToolMode,
+    options?: { stroke?: boolean },
+  ): void {
+    if (this.flyMode) return;
+    if (this.growthPlayer.active) {
+      this.skipGrowth();
+    }
     const picked = this.pickCell(clientX, clientY, action);
     if (!picked) return;
 
@@ -2132,55 +2847,161 @@ export class JiangnanEngine {
     if (!quad) return;
 
     const key = coordKey(quadId, y);
+    if (options?.stroke) {
+      if (this.paintStrokeVisited.has(key)) return;
+      this.paintStrokeVisited.add(key);
+    }
 
     if (picked.isDemolish) {
       const prev = this.grid.get(key);
       if (prev) {
-        this.disturbSparrowsNearEdit(quadId, y);
-        this.grid.delete(key);
-        this.history.recordRemove(prev);
-        this.skeletonSession.applyEdit(this.grid, { type: 'remove', quadId, y });
-        this.audio.playDemolish(y, this.computeSpatialAt(quad.center.x, y, quad.center.z));
-        this.demolishInk.spawn(quad, y, prev.palette);
-        this.registerNeighborsAnim(quadId, y);
-        if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z, 0.72);
-        this.rebuildWorldFromSkeleton(true);
-        this.persistCurrentIsland();
+        this.almanac.hand(() => {
+          this.disturbSparrowsNearEdit(quadId, y);
+          this.grid.delete(key);
+          if (options?.stroke) {
+            this.paintStrokeBefore.push({ ...prev });
+          } else {
+            this.history.recordRemove(prev);
+          }
+          this.skeletonSession.applyEdit(this.grid, { type: 'remove', quadId, y });
+          this.audio.playDemolish(y, this.computeSpatialAt(quad.center.x, y, quad.center.z));
+          this.demolishInk.spawn(quad, y, prev.palette);
+          this.registerNeighborsAnim(quadId, y);
+          if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z, 0.72);
+          this.rebuildWorldFromSkeleton(true);
+          this.persistCurrentIsland();
+        });
       }
       return;
     }
 
-    if (this.inV2Bounds(quadId, y) && !this.grid.has(key)) {
-      const startled = this.disturbSparrowsNearEdit(quadId, y);
-      const voxel: VoxelData = {
-        quadId,
-        y,
-        palette: this.palette,
-        placedAt: this.elapsedTime,
-      };
-      this.grid.set(key, voxel);
-      this.history.recordPlace(quadId, y, this.palette, this.elapsedTime);
-      this.skeletonSession.applyEdit(this.grid, {
-        type: 'add',
-        quadId,
-        y,
-        palette: this.palette,
-        placedAt: this.elapsedTime,
+    const useLength = options?.stroke ? 1 : this.brushLength;
+    const basis = this.getCameraBasis();
+    const targets =
+      useLength > 1
+        ? planVoxelRun(
+            this.quadGrid,
+            this.grid,
+            { quadId, y },
+            useLength,
+            this.brushMode,
+            { x: basis.forward.x, z: basis.forward.z },
+          )
+        : this.inV2Bounds(quadId, y) && !this.grid.has(key)
+          ? [{ quadId, y }]
+          : [];
+
+    if (targets.length === 0) return;
+
+    this.almanac.hand(() => {
+      const added: VoxelData[] = [];
+      const ops: EditOp[] = [];
+      let totalStartled = 0;
+
+      for (const target of targets) {
+        const tk = coordKey(target.quadId, target.y);
+        if (!this.inV2Bounds(target.quadId, target.y) || this.grid.has(tk)) continue;
+        totalStartled += this.disturbSparrowsNearEdit(target.quadId, target.y);
+        const voxel: VoxelData = {
+          quadId: target.quadId,
+          y: target.y,
+          palette: this.palette,
+          placedAt: this.elapsedTime,
+        };
+        this.grid.set(tk, voxel);
+        added.push(voxel);
+        ops.push({
+          type: 'add',
+          quadId: voxel.quadId,
+          y: voxel.y,
+          palette: voxel.palette,
+          placedAt: voxel.placedAt,
+        });
+        this.registerCellAnim(voxel.quadId, voxel.y, 1);
+        this.registerNeighborsAnim(voxel.quadId, voxel.y);
+        const tq = this.quadGrid.quads[voxel.quadId];
+        if (tq && voxel.y === 0) {
+          this.spawnWaterImpact(tq.center.x, tq.center.z);
+        }
+      }
+
+      if (added.length === 0) return;
+
+      if (options?.stroke) {
+        this.paintStrokeAfter.push(...added);
+      } else if (added.length === 1) {
+        const first = added[0]!;
+        this.history.recordPlace(first.quadId, first.y, first.palette, first.placedAt);
+      } else {
+        this.history.push({
+          label: 'brush_run',
+          before: [],
+          after: added,
+        });
+      }
+
+      this.skeletonSession.applyEdits(this.grid, ops);
+      const last = added[added.length - 1]!;
+      const lastQuad = this.quadGrid.quads[last.quadId] ?? quad;
+      this.audio.playPlace(last.y, this.computeSpatialAt(lastQuad.center.x, last.y, lastQuad.center.z));
+      this.walkerCrowd.notifyPlacement({
+        x: lastQuad.center.x,
+        y: last.y === 0 ? PLINTH_HEIGHT : levelBottomY(last.y),
+        z: lastQuad.center.z,
       });
-      this.audio.playPlace(y, this.computeSpatialAt(quad.center.x, y, quad.center.z));
-      this.registerCellAnim(quadId, y, 1);
-      this.registerNeighborsAnim(quadId, y);
-      if (y === 0) this.spawnWaterImpact(quad.center.x, quad.center.z);
-      this.rebuildWorldFromSkeleton(true, { quadId, y, startledBirdsCount: startled });
+      this.rebuildWorldFromSkeleton(true, {
+        quadId: last.quadId,
+        y: last.y,
+        startledBirdsCount: totalStartled,
+      });
       this.persistCurrentIsland();
+    });
+  }
+
+  private handleGestureEvents(events: readonly GestureEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === 'tap_build') {
+        this.performAction(ev.x, ev.y, this.toolMode);
+        this.updateHover(ev.x, ev.y);
+      } else if (ev.type === 'tap_demolish') {
+        this.performAction(ev.x, ev.y, 'demolish');
+        this.updateHover(ev.x, ev.y);
+      } else if (ev.type === 'paint_start') {
+        this.paintStrokeActive = true;
+        this.paintStrokeBefore = [];
+        this.paintStrokeAfter = [];
+        this.paintStrokeVisited.clear();
+        this.controls.enabled = false;
+        this.performAction(ev.x, ev.y, this.toolMode, { stroke: true });
+      } else if (ev.type === 'paint_move') {
+        if (this.paintStrokeActive) {
+          this.performAction(ev.x, ev.y, this.toolMode, { stroke: true });
+        }
+      } else if (ev.type === 'paint_end') {
+        if (this.paintStrokeActive) {
+          this.paintStrokeActive = false;
+          this.controls.enabled = !this.flyMode;
+          if (this.paintStrokeBefore.length > 0 || this.paintStrokeAfter.length > 0) {
+            this.history.push({
+              label: 'paint_stroke',
+              before: this.paintStrokeBefore,
+              after: this.paintStrokeAfter,
+            });
+            this.emitStats();
+          }
+          this.paintStrokeBefore = [];
+          this.paintStrokeAfter = [];
+          this.paintStrokeVisited.clear();
+        }
+      }
     }
   }
 
   private updateHover(clientX: number, clientY: number): void {
-    if (this.photoMode) {
+    if (this.photoMode || this.flyMode) {
       this.hoverPreview.hide();
       this.waterGridOverlay?.setCursor(0, 0, false);
-      this.renderer.domElement.style.cursor = 'default';
+      this.renderer.domElement.style.cursor = this.flyMode ? 'grab' : 'default';
       return;
     }
     const now = performance.now();
@@ -2214,34 +3035,152 @@ export class JiangnanEngine {
     const onPointerDown = (e: PointerEvent) => {
       if (this.photoMode) return;
       this.audio.unlock();
-      this.isPointerDown = true;
-      this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
+      if (this.flyMode) {
+        this.flyLookPointerId = e.pointerId;
+        this.flyLookLast = { x: e.clientX, y: e.clientY };
+        dom.style.cursor = 'grabbing';
+        return;
+      }
+      const events = this.gestureMachine.onPointerDown({
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        button: e.button,
+        shiftKey: e.shiftKey,
+        pointerType: e.pointerType,
+        nowMs: performance.now(),
+      });
+      this.handleGestureEvents(events);
     };
 
     const onPointerMove = (e: PointerEvent) => {
       if (this.photoMode) return;
-      if (!this.isPointerDown) {
-        this.updateHover(e.clientX, e.clientY);
+      if (this.flyMode) {
+        if (this.flyLookPointerId === e.pointerId && this.flyPose && !this.flyTransition) {
+          const dx = e.clientX - this.flyLookLast.x;
+          const dy = e.clientY - this.flyLookLast.y;
+          this.flyLookLast = { x: e.clientX, y: e.clientY };
+          this.flyPose = applyFlyLookDelta(this.flyPose, dx, dy);
+        }
+        return;
       }
+      if (this.gestureMachine.getPointerCount() === 0) {
+        this.updateHover(e.clientX, e.clientY);
+        return;
+      }
+      const events = this.gestureMachine.onPointerMove({
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+      });
+      this.handleGestureEvents(events);
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!this.isPointerDown || this.photoMode) return;
-      this.isPointerDown = false;
-
-      const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-      if (dist < CLICK_DRAG_THRESHOLD_PX) {
-        if (this.pointerDownPos.button === 2) {
-          this.performAction(e.clientX, e.clientY, 'demolish');
-        } else if (this.pointerDownPos.button === 0) {
-          this.performAction(e.clientX, e.clientY, this.toolMode);
+      if (this.photoMode) return;
+      if (this.flyMode) {
+        if (this.flyLookPointerId === e.pointerId) {
+          this.flyLookPointerId = null;
+          dom.style.cursor = 'grab';
         }
-        this.updateHover(e.clientX, e.clientY);
+        return;
+      }
+      const events = this.gestureMachine.onPointerUp({
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+      });
+      this.handleGestureEvents(events);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (this.photoMode || this.flyMode) return;
+      if (e.shiftKey) {
+        e.preventDefault();
+        const step = e.deltaY < 0 ? 1 : -1;
+        this.setBrushLength(this.brushLength + step);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!this.flyMode) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      switch (e.code) {
+        case 'KeyW':
+        case 'ArrowUp':
+          this.flyInput.forward = true;
+          e.preventDefault();
+          break;
+        case 'KeyS':
+        case 'ArrowDown':
+          this.flyInput.backward = true;
+          e.preventDefault();
+          break;
+        case 'KeyA':
+        case 'ArrowLeft':
+          this.flyInput.left = true;
+          e.preventDefault();
+          break;
+        case 'KeyD':
+        case 'ArrowRight':
+          this.flyInput.right = true;
+          e.preventDefault();
+          break;
+        case 'KeyE':
+        case 'Space':
+          this.flyInput.up = true;
+          e.preventDefault();
+          break;
+        case 'KeyQ':
+          this.flyInput.down = true;
+          e.preventDefault();
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          this.flyInput.fast = true;
+          break;
+        case 'Escape':
+          this.exitFlyMode();
+          e.preventDefault();
+          break;
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      switch (e.code) {
+        case 'KeyW':
+        case 'ArrowUp':
+          this.flyInput.forward = false;
+          break;
+        case 'KeyS':
+        case 'ArrowDown':
+          this.flyInput.backward = false;
+          break;
+        case 'KeyA':
+        case 'ArrowLeft':
+          this.flyInput.left = false;
+          break;
+        case 'KeyD':
+        case 'ArrowRight':
+          this.flyInput.right = false;
+          break;
+        case 'KeyE':
+        case 'Space':
+          this.flyInput.up = false;
+          break;
+        case 'KeyQ':
+          this.flyInput.down = false;
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          this.flyInput.fast = false;
+          break;
       }
     };
 
     const onDblClick = (e: MouseEvent) => {
-      if (this.photoMode) return;
+      if (this.photoMode || this.flyMode) return;
       const rect = dom.getBoundingClientRect();
       this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -2255,29 +3194,41 @@ export class JiangnanEngine {
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     const onPointerLeave = () => {
-      this.isPointerDown = false;
+      if (this.paintStrokeActive) {
+        this.handleGestureEvents([{ type: 'paint_end' }]);
+      }
+      this.gestureMachine.reset();
+      this.flyLookPointerId = null;
       this.hoverPreview.hide();
       this.waterGridOverlay?.setCursor(0, 0, false);
-      this.renderer.domElement.style.cursor = 'default';
+      this.renderer.domElement.style.cursor = this.flyMode ? 'grab' : 'default';
     };
     const onContextLost = (e: Event) => e.preventDefault();
 
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('pointercancel', onPointerLeave);
+    dom.addEventListener('wheel', onWheel, { passive: false });
     dom.addEventListener('dblclick', onDblClick);
     dom.addEventListener('pointerleave', onPointerLeave);
     dom.addEventListener('contextmenu', onContextMenu);
     dom.addEventListener('webglcontextlost', onContextLost);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
 
     this.unbindEvents = () => {
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('pointercancel', onPointerLeave);
+      dom.removeEventListener('wheel', onWheel);
       dom.removeEventListener('dblclick', onDblClick);
       dom.removeEventListener('pointerleave', onPointerLeave);
       dom.removeEventListener('contextmenu', onContextMenu);
       dom.removeEventListener('webglcontextlost', onContextLost);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
     };
   }
 
@@ -2288,6 +3239,10 @@ export class JiangnanEngine {
     const w = Math.max(this.container.clientWidth, 1);
     const h = Math.max(this.container.clientHeight, 1);
     this.camera.aspect = w / h;
+    if (this.flyMode && this.flyPose && !this.flyTransition) {
+      this.flyPose.fov = computeFlyFov(this.camera.aspect);
+      this.camera.fov = this.flyPose.fov;
+    }
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     if (this.composer) {
@@ -2633,15 +3588,53 @@ export class JiangnanEngine {
       }
     }
 
-    // 11. Water ripples are evaluated directly inside silkWater's shader (0 extra Draw Calls).
+    // 11. 分帧生长动画与触屏长按手势推进
+    this.stepGrowthAnimation();
+    const lpEvents = this.gestureMachine.checkLongPress(performance.now());
+    if (lpEvents.length > 0) this.handleGestureEvents(lpEvents);
 
-    const resetting = this.cameraResetAnim.step(dt, this.camera.position, this.controls.target);
-    if (resetting) {
-      this.camera.lookAt(this.controls.target);
+    // 12. 相机更新：入画漫游过渡 / 街巷飞行 / 常规轨道相机
+    let activeTarget = this.controls.target;
+    if (this.flyTransition) {
+      const tr = this.flyTransition;
+      tr.elapsed = Math.min(tr.duration, tr.elapsed + Math.max(dt, 0.016));
+      const rawT = tr.duration > 0 ? tr.elapsed / tr.duration : 1;
+      const ease = 1 - Math.pow(1 - rawT, 3);
+      this.camera.position.lerpVectors(tr.fromPos, tr.toPos, ease);
+      this.flyLookTargetScratch.lerpVectors(tr.fromLook, tr.toLook, ease);
+      this.camera.fov = THREE.MathUtils.lerp(tr.fromFov, tr.toFov, ease);
+      this.camera.updateProjectionMatrix();
+      this.camera.lookAt(this.flyLookTargetScratch);
+      activeTarget = this.flyLookTargetScratch;
+      if (rawT >= 1) {
+        const finishedMode = tr.mode;
+        this.flyTransition = null;
+        if (finishedMode === 'exit') {
+          this.controls.enabled = true;
+          this.controls.update();
+        }
+      }
+    } else if (this.flyMode && this.flyPose && this.flySolids) {
+      this.flyPose = stepFlyPose(this.flyPose, this.flyInput, dt, this.flySolids);
+      const basis = getFlyBasis(this.flyPose);
+      this.camera.position.set(this.flyPose.x, this.flyPose.y, this.flyPose.z);
+      this.flyLookTargetScratch.set(
+        this.flyPose.x + basis.forward[0] * 6,
+        this.flyPose.y + basis.forward[1] * 6,
+        this.flyPose.z + basis.forward[2] * 6,
+      );
+      this.camera.lookAt(this.flyLookTargetScratch);
+      activeTarget = this.flyLookTargetScratch;
     } else {
-      this.controls.update();
-      clampPanTargetHeight(this.controls.target, this.camera.position, this.islandBounds);
+      const resetting = this.cameraResetAnim.step(dt, this.camera.position, this.controls.target);
+      if (resetting) {
+        this.camera.lookAt(this.controls.target);
+      } else {
+        this.controls.update();
+        clampPanTargetHeight(this.controls.target, this.camera.position, this.islandBounds);
+      }
     }
+
     this.updateKeyLightPosition();
     this.extendCanvasToCamera();
     this.songSky.update(this.camera);
@@ -2650,15 +3643,25 @@ export class JiangnanEngine {
     const t0 = performance.now();
     this.renderer.info.reset();
     if (this.composer) {
-      const camDist = this.camera.position.distanceTo(this.controls.target);
+      const camDist = this.camera.position.distanceTo(activeTarget);
       miniatureDetailUniforms.uCameraDist.value = camDist;
-      this.inkLinePass?.setTarget(this.controls.target);
+      this.inkLinePass?.setTarget(activeTarget);
       this.composer.render();
     } else {
-      miniatureDetailUniforms.uCameraDist.value = this.camera.position.distanceTo(this.controls.target);
+      miniatureDetailUniforms.uCameraDist.value = this.camera.position.distanceTo(activeTarget);
       this.renderer.render(this.scene, this.camera);
     }
     this.lastFrameMs = performance.now() - t0;
+
+    // 13. 自适应画质调度器（2 秒滑动窗口动态升降像素比、墨线倍率与阴影）
+    const nextTier = this.qualityGovernor.recordFrame(this.lastFrameMs, performance.now());
+    if (nextTier) {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, nextTier.maxPixelRatio));
+      this.inkLinePass?.setInkScale(nextTier.inkScale);
+      this.keyLight.castShadow = nextTier.shadowEnabled && !this.isSoftwareGl;
+      this.handleResize();
+      this.emitStats();
+    }
   }
 
   public loadIslandByKind(kind: 'demo' | 'random' | 'gallery', seed = V2_DEFAULT_SEED): void {

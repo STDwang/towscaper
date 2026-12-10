@@ -1,23 +1,40 @@
 import React from 'react';
 import {
+  BookOpen,
   Camera,
+  Check,
   CloudFog,
   CloudRain,
+  Compass,
   Download,
   Eraser,
+  FastForward,
+  FolderOpen,
   Hammer,
+  Music2,
+  Pencil,
+  Plus,
   Redo2,
+  Share2,
   Shuffle,
+  Sparkles,
   Sun,
   Trash2,
   Undo2,
-  Music2,
   Upload,
   Volume2,
   VolumeX,
   Waves,
   Wind,
+  X,
 } from 'lucide-react';
+import {
+  ALMANAC_ENTRIES,
+  type AlmanacCategory,
+  type AlmanacEntry,
+} from '../game/almanac';
+import { MAX_BRUSH_LENGTH, type BrushGrowthMode } from '../game/brushRun';
+import type { SavedTownEntry } from '../game/townLibrary';
 import {
   CANONICAL_PALETTE_IDS,
   PALETTE_CATALOG,
@@ -25,6 +42,7 @@ import {
   type PaletteId,
   type ToolMode,
 } from '../game/types';
+import type { GrowthStateSnapshot } from '../scene/JiangnanEngine';
 import type { BuildEnvironmentSettings } from '../render/environmentSettings';
 import {
   SUN_ELEVATION_MAX_DEG,
@@ -32,6 +50,19 @@ import {
   TIME_OF_DAY_PRESETS,
   getTimeOfDayState,
 } from '../render/environmentSettings';
+
+const ALMANAC_CATEGORY_LABEL: Record<AlmanacCategory, string> = {
+  water: '临水',
+  house: '民居',
+  bridge: '桥巷',
+  landmark: '胜景',
+};
+
+const BRUSH_MODE_LABELS: Record<BrushGrowthMode, { label: string; next: BrushGrowthMode }> = {
+  line: { label: '连排', next: 'stack' },
+  stack: { label: '叠层', next: 'area' },
+  area: { label: '片区', next: 'line' },
+};
 
 interface WeatherPreset {
   id: string;
@@ -67,9 +98,12 @@ export function describeWeather(env: BuildEnvironmentSettings): string {
 export interface HudOverlayProps {
   palette: PaletteId;
   toolMode: ToolMode;
+  brushLength: number;
+  brushMode: BrushGrowthMode;
   muted: boolean;
   musicEnabled: boolean;
   photoMode: boolean;
+  flyMode: boolean;
   showPhotoHint: boolean;
   blockCount: number;
   canUndo: boolean;
@@ -79,29 +113,51 @@ export interface HudOverlayProps {
   fileNotice: { message: string; isError: boolean } | null;
   environmentSettings: BuildEnvironmentSettings;
   ambienceVolume: number;
+  almanacUnlockedIds: string[];
+  almanacToast: AlmanacEntry | null;
+  libraryEntries: SavedTownEntry[];
+  currentLibraryId: string | null;
+  growthState: GrowthStateSnapshot;
   onAmbienceVolumeChange: (volume: number) => void;
   onSelectPalette: (palette: PaletteId) => void;
   onSelectToolMode: (mode: ToolMode) => void;
+  onBrushLengthChange: (length: number) => void;
+  onBrushModeChange: (mode: BrushGrowthMode) => void;
   onEnvironmentSettingsChange: (update: Partial<BuildEnvironmentSettings>) => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
+  onToggleFlyMode: () => void;
+  onExitFlyMode: () => void;
   onEnterPhotoMode: () => void;
   onExitPhotoMode: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onRandomIsland: () => void;
+  onSkipGrowth: () => void;
   onClearIsland: () => void;
   onSaveIsland: () => void;
   onLoadIslandFile: (file: File) => void | Promise<void>;
+  onShareLink: () => void | Promise<void>;
+  onSaveAsNewTown: () => void;
+  onOpenLibraryTown: (id: string) => void;
+  onRenameLibraryTown: (id: string, name: string) => void;
+  onDeleteLibraryTown: (id: string) => void;
+  onTryAlmanacRecipe: (entryId: string, name: string) => void;
+  onDismissAlmanacToast: () => void;
   onUiTap?: (variant?: 'default' | 'preset') => void;
 }
+
+type ActiveDrawer = 'none' | 'environment' | 'almanac' | 'library';
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
   palette,
   toolMode,
+  brushLength,
+  brushMode,
   muted,
   musicEnabled,
   photoMode,
+  flyMode,
   showPhotoHint,
   blockCount,
   canUndo,
@@ -111,27 +167,55 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   fileNotice,
   environmentSettings,
   ambienceVolume,
+  almanacUnlockedIds,
+  almanacToast,
+  libraryEntries,
+  currentLibraryId,
+  growthState,
   onAmbienceVolumeChange,
   onSelectPalette,
   onSelectToolMode,
+  onBrushLengthChange,
+  onBrushModeChange,
   onEnvironmentSettingsChange,
   onToggleMute,
   onToggleMusic,
+  onToggleFlyMode,
+  onExitFlyMode,
   onEnterPhotoMode,
   onExitPhotoMode,
   onUndo,
   onRedo,
   onRandomIsland,
+  onSkipGrowth,
   onClearIsland,
   onSaveIsland,
   onLoadIslandFile,
+  onShareLink,
+  onSaveAsNewTown,
+  onOpenLibraryTown,
+  onRenameLibraryTown,
+  onDeleteLibraryTown,
+  onTryAlmanacRecipe,
+  onDismissAlmanacToast,
   onUiTap,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const [environmentPanelOpen, setEnvironmentPanelOpen] = React.useState(false);
+  const [activeDrawer, setActiveDrawer] = React.useState<ActiveDrawer>('none');
+  const [editingTownId, setEditingTownId] = React.useState<string | null>(null);
+  const [editingTownName, setEditingTownName] = React.useState('');
+  const environmentPanelOpen = activeDrawer === 'environment';
+  const almanacOpen = activeDrawer === 'almanac';
+  const libraryOpen = activeDrawer === 'library';
+  const toggleDrawer = (drawer: Exclude<ActiveDrawer, 'none'>) => {
+    onUiTap?.('default');
+    setActiveDrawer((cur) => (cur === drawer ? 'none' : drawer));
+  };
+
   const activePaletteId = normalizePaletteId(palette);
   const activePaletteSpec = PALETTE_CATALOG[activePaletteId];
   const timeOfDay = getTimeOfDayState(environmentSettings.timeOfDay);
+  const unlockedSet = React.useMemo(() => new Set(almanacUnlockedIds), [almanacUnlockedIds]);
 
   const inkLineBtn = 'silk-btn text-[#241C14]';
   const popoverSurface = 'silk-panel text-[#2A2218]';
@@ -192,6 +276,35 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     );
   }
 
+  // Street-Level Fly Mode ("入画漫游"): minimalist HUD keeping 96% viewport open
+  if (flyMode) {
+    return (
+      <div className="font-editorial pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+        <div className="flex items-start justify-between gap-3">
+          <div className={`pointer-events-auto flex items-center gap-2 rounded-[3px] px-3 py-1.5 text-xs tracking-[0.14em] ${popoverSurface}`}>
+            <Compass className="h-3.5 w-3.5 text-[#9E311E]" />
+            <span>入画漫游</span>
+          </div>
+          <button
+            type="button"
+            data-testid="btn-exit-fly"
+            onClick={onExitFlyMode}
+            className={`pointer-events-auto flex h-9 items-center gap-1.5 rounded-[3px] px-3 text-xs tracking-[0.14em] ${activeSealBtn}`}
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>退回俯瞰 (Esc)</span>
+          </button>
+        </div>
+
+        <div className="flex justify-center">
+          <p className="weather-chip rounded-[3px] px-3 py-1 text-[11px] tracking-[0.12em] text-[#2A2218]/90">
+            WASD / 方向键穿行街巷 · Q / E 升降高度 · 拖拽环顾飞檐 · Shift 加速 · Esc 退出
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="font-editorial pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
       {/* 顶行：题款、建造状态与音频控制 */}
@@ -241,7 +354,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <button
               type="button"
               data-testid="weather-chip"
-              onClick={() => setEnvironmentPanelOpen((open) => !open)}
+              onClick={() => toggleDrawer('environment')}
               title="当前天气，点击调节"
               className="weather-chip flex items-center gap-1.5 rounded-[3px] px-2 py-1 text-[11px] tracking-[0.14em] text-[#3A3024]"
             >
@@ -257,8 +370,59 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         </div>
 
-        {/* 右上角：音效、背景音乐与留影工具 */}
-        <div className="pointer-events-auto flex items-start gap-2">
+        {/* 右上角：入画漫游、营造图鉴、我的画卷、音效、时辰与留影 */}
+        <div className="pointer-events-auto flex items-start gap-1.5 sm:gap-2">
+          {/* 入画漫游（街巷第一人称飞行） */}
+          <button
+            type="button"
+            data-testid="btn-fly-mode"
+            onClick={() => {
+              setActiveDrawer('none');
+              onToggleFlyMode();
+            }}
+            aria-label="入画漫游"
+            title="降至街巷水面近距离穿行游览"
+            className={`flex h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.12em] ${inkLineBtn}`}
+          >
+            <Compass className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden md:inline">入画</span>
+          </button>
+
+          {/* 营造图鉴（12 种江南营造发现与范例试搭） */}
+          <button
+            type="button"
+            data-testid="btn-almanac"
+            onClick={() => toggleDrawer('almanac')}
+            aria-label="营造图鉴"
+            aria-expanded={almanacOpen}
+            title={`江南营造图鉴（已发现 ${almanacUnlockedIds.length}/${ALMANAC_ENTRIES.length}）`}
+            className={`flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.1em] ${
+              almanacOpen ? activeSealBtn : inkLineBtn
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden lg:inline">图鉴</span>
+            <span className="text-[10px] tabular-nums opacity-75">
+              {almanacUnlockedIds.length}/{ALMANAC_ENTRIES.length}
+            </span>
+          </button>
+
+          {/* 我的画卷（多岛画廊 + 超短链接分享） */}
+          <button
+            type="button"
+            data-testid="btn-library"
+            onClick={() => toggleDrawer('library')}
+            aria-label="我的画卷与分享"
+            aria-expanded={libraryOpen}
+            title="管理已保存的江南画卷与一键短链分享"
+            className={`flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.12em] ${
+              libraryOpen ? activeSealBtn : inkLineBtn
+            }`}
+          >
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden md:inline">画卷</span>
+          </button>
+
           {/* 静音开关（淡墨线框） */}
           <button
             type="button"
@@ -286,10 +450,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              onUiTap?.('default');
-              setEnvironmentPanelOpen((open) => !open);
-            }}
+            onClick={() => toggleDrawer('environment')}
             aria-label={environmentPanelOpen ? '关闭光照与天气设置' : '光照与天气设置'}
             aria-expanded={environmentPanelOpen}
             title="调节天气、日光、风雨雾与环境声"
@@ -303,7 +464,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           {/* 拍照留影（淡墨线框） */}
           <button
             type="button"
-            onClick={onEnterPhotoMode}
+            onClick={() => {
+              setActiveDrawer('none');
+              onEnterPhotoMode();
+            }}
             aria-label="拍照模式"
             title="隐藏界面，纯净留影"
             className={`flex h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 text-xs tracking-[0.12em] sm:px-3 ${inkLineBtn}`}
@@ -311,7 +475,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <Camera className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">留影</span>
           </button>
-
         </div>
       </div>
 
@@ -532,6 +695,253 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </section>
       )}
 
+      {/* 营造图鉴册页抽屉 */}
+      {almanacOpen && (
+        <section
+          aria-label="江南营造图鉴"
+          data-testid="almanac-drawer"
+          className={`pointer-events-auto fixed top-[4.75rem] right-4 z-20 max-h-[calc(100vh-6rem)] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto rounded-[4px] p-3.5 sm:right-6 ${popoverSurface}`}
+        >
+          <div className="mb-2.5 flex items-center justify-between">
+            <div>
+              <h2 className="text-xs font-semibold tracking-[0.18em]">江南营造图鉴</h2>
+              <p className={`mt-0.5 text-[10px] tracking-[0.06em] ${mutedText}`}>
+                亲手落块拼合出相应规制即可收录，或点击试搭观摩范例
+              </p>
+            </div>
+            <span className="rounded-[2px] border border-[#C2452F]/40 bg-[#C2452F]/10 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#9E311E]">
+              {almanacUnlockedIds.length} / {ALMANAC_ENTRIES.length}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {ALMANAC_ENTRIES.map((entry) => {
+              const unlocked = unlockedSet.has(entry.id);
+              return (
+                <div
+                  key={entry.id}
+                  data-testid={`almanac-item-${entry.id}`}
+                  className={`rounded-[3px] border p-2.5 transition-colors ${
+                    unlocked
+                      ? 'border-[#C2452F]/45 bg-[#F8F1E1]/80'
+                      : 'border-[#2A2218]/18 bg-[#EAE0C9]/55'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold tracking-[0.12em] text-[#241C14]">
+                          {entry.title}
+                        </span>
+                        <span className="rounded-[2px] bg-[#2A2218]/10 px-1 py-0.5 text-[9px] tracking-[0.08em] text-[#5D5140]">
+                          {ALMANAC_CATEGORY_LABEL[entry.category]}
+                        </span>
+                        {unlocked && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#9E311E]">
+                            <Check className="h-3 w-3" />
+                            已录
+                          </span>
+                        )}
+                      </div>
+                      <p className={`mt-1 text-[11px] leading-relaxed ${mutedText}`}>
+                        {entry.lore}
+                      </p>
+                      <p className="mt-1 text-[10px] tracking-[0.04em] text-[#6B5A42]">
+                        法式：{entry.recipeHint}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`almanac-try-${entry.id}`}
+                      onClick={() => {
+                        onTryAlmanacRecipe(entry.id, entry.title);
+                        setActiveDrawer('none');
+                      }}
+                      className={`shrink-0 rounded-[3px] px-2 py-1 text-[11px] tracking-[0.1em] ${inkLineBtn}`}
+                    >
+                      试搭
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 我的画卷与短链分享抽屉 */}
+      {libraryOpen && (
+        <section
+          aria-label="我的画卷"
+          data-testid="library-drawer"
+          className={`pointer-events-auto fixed top-[4.75rem] right-4 z-20 max-h-[calc(100vh-6rem)] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto rounded-[4px] p-3.5 sm:right-6 ${popoverSurface}`}
+        >
+          <div className="mb-2.5 flex items-center justify-between">
+            <h2 className="text-xs font-semibold tracking-[0.18em]">我的江南画卷</h2>
+            <span className={`text-[10px] tabular-nums ${mutedText}`}>
+              共 {libraryEntries.length} 卷
+            </span>
+          </div>
+
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-testid="btn-share-link"
+              onClick={onShareLink}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-[3px] px-2.5 text-xs tracking-[0.1em] ${activeSealBtn}`}
+            >
+              <Share2 className="h-3.5 w-3.5 shrink-0" />
+              <span>复制短链</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-save-new-town"
+              onClick={onSaveAsNewTown}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-[3px] px-2.5 text-xs tracking-[0.1em] ${inkLineBtn}`}
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>另存新卷</span>
+            </button>
+          </div>
+
+          <div aria-hidden="true" className={`mb-3 h-px w-full ${subtleDivider}`} />
+
+          {libraryEntries.length === 0 ? (
+            <p className={`py-4 text-center text-xs ${mutedText}`}>
+              尚无收录画卷，筑屋或点击「另存新卷」即可留存。
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {libraryEntries.map((entry) => {
+                const isCurrent = entry.id === currentLibraryId;
+                const isEditing = editingTownId === entry.id;
+                const todLabel = getTimeOfDayState(entry.timeOfDay).label;
+                return (
+                  <div
+                    key={entry.id}
+                    data-testid={`library-card-${entry.id}`}
+                    className={`flex items-center gap-2.5 rounded-[3px] border p-2 ${
+                      isCurrent
+                        ? 'border-[#C2452F]/55 bg-[#F8F1E1]/90'
+                        : 'border-[#2A2218]/20 bg-[#EAE0C9]/55'
+                    }`}
+                  >
+                    <div className="h-12 w-20 shrink-0 overflow-hidden rounded-[2px] border border-[#2A2218]/20 bg-[#D7C9AA]">
+                      {entry.thumbnail ? (
+                        <img
+                          src={entry.thumbnail}
+                          alt={entry.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-[10px] tracking-[0.12em] text-[#6B5A42]">
+                          江南卷
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (editingTownName.trim()) {
+                              onRenameLibraryTown(entry.id, editingTownName.trim());
+                            }
+                            setEditingTownId(null);
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            value={editingTownName}
+                            maxLength={24}
+                            autoFocus
+                            onChange={(e) => setEditingTownName(e.currentTarget.value)}
+                            onBlur={() => setEditingTownId(null)}
+                            className="w-full rounded-[2px] border border-[#2A2218]/35 bg-[#F8F1E1] px-1.5 py-0.5 text-xs text-[#241C14] outline-none"
+                          />
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <span className="truncate text-xs font-semibold tracking-[0.08em] text-[#241C14]">
+                            {entry.name}
+                          </span>
+                          {isCurrent && (
+                            <span className="shrink-0 rounded-[2px] bg-[#C2452F]/14 px-1 py-0.5 text-[9px] text-[#9E311E]">
+                              当前
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className={`mt-0.5 text-[10px] tabular-nums ${mutedText}`}>
+                        {entry.blockCount} 块 · {todLabel}
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-1">
+                        {!isCurrent && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenLibraryTown(entry.id);
+                              setActiveDrawer('none');
+                            }}
+                            className={`rounded-[2px] px-2 py-0.5 text-[10px] tracking-[0.1em] ${inkLineBtn}`}
+                          >
+                            展开
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`重命名 ${entry.name}`}
+                          onClick={() => {
+                            setEditingTownId(entry.id);
+                            setEditingTownName(entry.name);
+                          }}
+                          className={`rounded-[2px] p-1 ${inkLineBtn}`}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        {!isCurrent && (
+                          <button
+                            type="button"
+                            aria-label={`删除 ${entry.name}`}
+                            onClick={() => onDeleteLibraryTown(entry.id)}
+                            className="silk-btn rounded-[2px] p-1 text-[#5D5140] hover:text-[#9E311E]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 图鉴新发现非阻塞浮标 */}
+      {almanacToast && (
+        <button
+          type="button"
+          data-testid="almanac-toast"
+          onClick={() => {
+            onDismissAlmanacToast();
+            setActiveDrawer('almanac');
+          }}
+          className={`pointer-events-auto fixed top-20 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[4px] border-[#C2452F]/60 px-4 py-2 text-left text-xs shadow-sm ${popoverSurface}`}
+        >
+          <Sparkles className="h-4 w-4 shrink-0 text-[#C2452F]" />
+          <div>
+            <div className="font-semibold tracking-[0.12em] text-[#9E311E]">
+              新录图鉴 · {almanacToast.title}
+            </div>
+            <div className={`text-[10px] ${mutedText}`}>{almanacToast.lore}</div>
+          </div>
+        </button>
+      )}
+
       {fileNotice && (
         <div
           role={fileNotice.isError ? 'alert' : 'status'}
@@ -544,8 +954,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* 底部：宋画册页颜料碟色板（12 枚三色颜料碟）与淡墨线框操作条 */}
+      {/* 底部：生长进度条（仅在随机生长时浮现）+ 颜料碟色板 + 操作条 */}
       <div className="flex flex-col items-center gap-2">
+          {growthState.active && (
+            <div
+              data-testid="growth-banner"
+              className={`pointer-events-auto flex items-center gap-3 rounded-[4px] px-3 py-1.5 text-xs ${popoverSurface}`}
+            >
+              <span className="tracking-[0.12em] text-[#2A2218]">
+                水乡营造中 · {Math.round(growthState.progress * 100)}%
+              </span>
+              <div className="h-1.5 w-24 overflow-hidden rounded-full bg-[#2A2218]/15">
+                <div
+                  className="h-full bg-[#C2452F] transition-all duration-100"
+                  style={{ width: `${Math.round(growthState.progress * 100)}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="btn-skip-growth"
+                onClick={onSkipGrowth}
+                className={`flex h-7 items-center gap-1 rounded-[3px] px-2 text-[11px] tracking-[0.1em] ${activeSealBtn}`}
+              >
+                <FastForward className="h-3 w-3" />
+                <span>立即落成</span>
+              </button>
+            </div>
+          )}
+
           {/* 第一排：12 枚三色颜料碟（墙 / 瓦 / 木三色一眼可读） */}
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
             <div
@@ -652,6 +1088,56 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </button>
             </div>
 
+            {/* 笔刷连铺长度 (1..6) 与模式（仅筑屋模式显示） */}
+            {toolMode === 'build' && (
+              <div
+                role="group"
+                aria-label="连续笔刷长度与排布"
+                data-testid="brush-length-selector"
+                className="silk-btn flex h-9 items-center overflow-hidden rounded-[3px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onBrushLengthChange(Math.max(1, brushLength - 1))}
+                  disabled={brushLength <= 1}
+                  aria-label="减少笔刷长度"
+                  className="flex h-full w-7 items-center justify-center text-xs text-[#3A3024] hover:bg-[#2A2218]/8 disabled:opacity-40"
+                >
+                  −
+                </button>
+                <span
+                  data-testid="brush-length-value"
+                  title="连铺格数（亦可用 Shift + 滚轮快速调节）"
+                  className="px-1.5 text-xs font-semibold tabular-nums text-[#241C14]"
+                >
+                  {brushLength}×
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onBrushLengthChange(Math.min(MAX_BRUSH_LENGTH, brushLength + 1))}
+                  disabled={brushLength >= MAX_BRUSH_LENGTH}
+                  aria-label="增加笔刷长度"
+                  className="flex h-full w-7 items-center justify-center text-xs text-[#3A3024] hover:bg-[#2A2218]/8 disabled:opacity-40"
+                >
+                  +
+                </button>
+                {brushLength > 1 && (
+                  <>
+                    <span aria-hidden="true" className="h-4 w-px bg-[#2A2218]/22" />
+                    <button
+                      type="button"
+                      data-testid="btn-brush-mode"
+                      onClick={() => onBrushModeChange(BRUSH_MODE_LABELS[brushMode].next)}
+                      title="切换连铺方向：连排 / 叠层 / 片区"
+                      className="flex h-full items-center px-2 text-[11px] tracking-[0.1em] text-[#9E311E] hover:bg-[#C2452F]/10"
+                    >
+                      {BRUSH_MODE_LABELS[brushMode].label}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
             {/* 撤销 / 重做 */}
             <div role="group" aria-label="撤销与重做" className="flex items-center gap-1">
               <button
@@ -754,7 +1240,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           {/* 极淡操作题注 */}
           <p className="weather-chip hidden rounded-[2px] px-2.5 py-0.5 text-[11px] tracking-[0.12em] text-[#2A2218]/80 sm:block">
-            左键点水筑屋 · 右键拆除 · 拖拽旋转 · 中键平移 · F/双击水面复位 · Ctrl+Z 撤销
+            左键点水筑屋 · Shift+拖拽连铺 · 右键拆除 · 拖拽旋转 · F/双击水面复位 · Ctrl+Z 撤销
           </p>
       </div>
     </div>
