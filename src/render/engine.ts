@@ -822,6 +822,11 @@ export class JiangnanEngine {
     this.callbacks.onEnvironmentSync?.(this.environmentSettings);
     this.loadIsland(initialVoxels ?? createV2DemoIsland(this.quadGrid), false);
     if (!capture) {
+      // 开场即按当前屏幕比例完整框住整座岛（竖屏手机不再只看到半座房子）
+      const startPose = computeResetCameraPose(this.islandBounds, this.camera.fov, this.camera.aspect);
+      this.camera.position.copy(startPose.position);
+      this.controls.target.copy(startPose.target);
+      this.controls.update();
       if (migratedLegacySave || loadedFromShareHash) {
         this.persistCurrentIsland();
       }
@@ -2399,6 +2404,7 @@ export class JiangnanEngine {
     this.rebuildWaterPickPlane();
     this.history.clear();
     this.loadIsland(filtered, false);
+    this.frameCameraToBounds(this.islandBounds, 0.45);
     this.persistCurrentIsland();
     this.audio.playUiTap('save');
     return true;
@@ -2478,9 +2484,9 @@ export class JiangnanEngine {
     this.audio.playUiTap('reset');
   }
 
-  public setPalette(palette: PaletteId): void {
+  public setPalette(palette: PaletteId, silent = false): void {
     this.palette = palette;
-    this.audio.playUiTap();
+    if (!silent) this.audio.playUiTap();
   }
 
   public setToolMode(mode: ToolMode): void {
@@ -2498,6 +2504,11 @@ export class JiangnanEngine {
 
   public setMusicEnabled(enabled: boolean): void {
     this.audio.setMusicEnabled(enabled);
+  }
+
+  /** 任意首次用户手势（含点 HUD 按钮）即解锁音频上下文，环境声与雅乐随之淡入 */
+  public unlockAudio(): void {
+    this.audio.unlock();
   }
 
   public playUiTap(variant: UiTapVariant = 'default'): void {
@@ -2602,6 +2613,7 @@ export class JiangnanEngine {
     this.rebuildWaterPickPlane();
     this.history.clear();
     this.loadIsland(filtered, false);
+    this.frameCameraToBounds(this.islandBounds, 0.45);
     this.persistCurrentIsland();
     this.emitLibraryState();
     this.audio.playUiTap('save');

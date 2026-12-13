@@ -146,6 +146,24 @@ export interface HudOverlayProps {
 
 type ActiveDrawer = 'none' | 'environment' | 'almanac' | 'library';
 
+const TIPS_SEEN_KEY = 'pocket_jiangnan_tips_seen_v1';
+
+function readFlag(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string): void {
+  try {
+    window.localStorage.setItem(key, '1');
+  } catch {
+    // 存储不可用时仅在本次会话内生效
+  }
+}
+
 export const HudOverlay: React.FC<HudOverlayProps> = ({
   palette,
   toolMode,
@@ -202,6 +220,54 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
   const [editingTownId, setEditingTownId] = React.useState<string | null>(null);
   const [editingTownName, setEditingTownName] = React.useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
+  const [showTips, setShowTips] = React.useState(() => !readFlag(TIPS_SEEN_KEY));
+  const moreMenuRef = React.useRef<HTMLDivElement>(null);
+
+  const dismissTips = React.useCallback(() => {
+    setShowTips(false);
+    writeFlag(TIPS_SEEN_KEY);
+  }, []);
+
+  // 首次进入的操作提示：落第一块或 9 秒后自动收起
+  React.useEffect(() => {
+    if (!showTips) return;
+    const timer = window.setTimeout(dismissTips, 9000);
+    return () => window.clearTimeout(timer);
+  }, [showTips, dismissTips]);
+
+  // 玩家亲手落/拆第一块（撤销栈增长）即视为已上手
+  React.useEffect(() => {
+    if (showTips && undoCount > 0) dismissTips();
+  }, [undoCount, showTips, dismissTips]);
+
+  // 点击菜单外部关闭「更多」菜单
+  React.useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) setMoreMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown);
+    return () => window.removeEventListener('pointerdown', onDown);
+  }, [moreMenuOpen]);
+
+  // Esc 优先收起弹出菜单与抽屉
+  React.useEffect(() => {
+    if (!moreMenuOpen && activeDrawer === 'none') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      setMoreMenuOpen(false);
+      setActiveDrawer('none');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [moreMenuOpen, activeDrawer]);
+
+  React.useEffect(() => {
+    if (activeDrawer !== 'library') setConfirmDeleteId(null);
+  }, [activeDrawer]);
 
   const environmentPanelOpen = activeDrawer === 'environment';
   const almanacOpen = activeDrawer === 'almanac';
@@ -314,9 +380,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   return (
     <div className="font-editorial pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
       {/* 顶行：极简竖排题款 + 单条薄雾工具条 */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-3 sm:gap-4">
         {/* 左上：无框竖排书画题款、朱文小印与静谧一行元信息 */}
-        <div className="pointer-events-auto flex items-start gap-3">
+        <div className="pointer-events-auto flex min-w-0 items-start gap-2.5 sm:gap-3">
           <div className="flex flex-col items-center gap-1.5 select-none">
             <h1
               style={{ writingMode: 'vertical-rl' }}
@@ -333,7 +399,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </span>
           </div>
 
-          <div className="mt-1 flex flex-col items-start gap-1">
+          <div className="mt-1 flex min-w-0 flex-col items-start gap-1">
             <div
               className={`flex items-center gap-2 text-[11px] font-medium tracking-[0.08em] transition-colors duration-300 ${
                 isNight
@@ -344,7 +410,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <span data-testid="voxel-count" className="tabular-nums">
                 {blockCount} 块
               </span>
-              <span aria-hidden="true" className="opacity-40">·</span>
+              <span aria-hidden="true" className="hidden opacity-40 sm:inline">·</span>
               <span
                 data-testid="undo-status"
                 className="hidden tabular-nums sm:inline"
@@ -372,7 +438,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               ) : (
                 <Sun className="h-3 w-3 shrink-0 opacity-80" />
               )}
-              <span className="whitespace-nowrap">{timeOfDay.label} · {weatherLabel}</span>
+              <span className="text-left leading-snug sm:whitespace-nowrap">{timeOfDay.label} · {weatherLabel}</span>
             </button>
           </div>
         </div>
@@ -380,7 +446,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         {/* 右上：单一整合极简薄雾工具条（零多框堆砌） */}
         <nav
           aria-label="视图与画卷工具"
-          className={`pointer-events-auto flex h-9 items-center rounded-md px-1 ${surface}`}
+          className={`pointer-events-auto flex h-9 shrink-0 items-center rounded-md px-1 ${surface}`}
         >
           <button
             type="button"
@@ -411,7 +477,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           >
             <BookOpen className="h-3.5 w-3.5 shrink-0 opacity-80" />
             <span className="hidden lg:inline">图鉴</span>
-            <span className={`text-[10px] tabular-nums ${almanacOpen ? '' : mutedText}`}>
+            <span className={`hidden text-[10px] tabular-nums sm:inline ${almanacOpen ? '' : mutedText}`}>
               {almanacUnlockedIds.length}/{ALMANAC_ENTRIES.length}
             </span>
           </button>
@@ -439,7 +505,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             aria-label="时辰与天气"
             aria-expanded={environmentPanelOpen}
             title="调节时辰、日光与风雨"
-            className={`zen-icon-btn flex h-7 w-8 items-center justify-center rounded shrink-0 ${
+            className={`zen-icon-btn hidden h-7 w-8 items-center justify-center rounded shrink-0 sm:flex ${
               environmentPanelOpen ? activeBg : hoverBg
             }`}
           >
@@ -463,7 +529,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             onClick={onToggleMusic}
             aria-label={musicEnabled ? '关闭古琴雅乐' : '开启古琴雅乐'}
             title={musicEnabled ? '古琴雅乐：开' : '古琴雅乐：关'}
-            className={`zen-icon-btn flex h-7 w-8 items-center justify-center rounded shrink-0 ${
+            className={`zen-icon-btn hidden h-7 w-8 items-center justify-center rounded shrink-0 sm:flex ${
               musicEnabled ? activeBg : `${hoverBg} opacity-55`
             }`}
           >
@@ -493,7 +559,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {environmentPanelOpen && (
         <section
           aria-label="时辰与天气设置"
-          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 max-h-[calc(100vh-8rem)] w-[min(18.5rem,calc(100vw-2rem))] overflow-y-auto rounded-md p-4 sm:right-6 ${surface}`}
+          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 zen-scroll max-h-[calc(100vh-11.5rem)] sm:max-h-[calc(100vh-8rem)] w-[min(18.5rem,calc(100vw-2rem))] overflow-y-auto rounded-md p-4 sm:right-6 ${surface}`}
         >
           <div className="mb-3.5 flex items-baseline justify-between">
             <h2 className="text-xs font-semibold tracking-[0.18em]">天时声景</h2>
@@ -611,6 +677,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           <div className={`space-y-3 border-t pt-3 ${hairlineBorder}`}>
+            <div role="group" aria-label="声音开关" className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="panel-toggle-mute"
+                aria-pressed={!muted}
+                onClick={onToggleMute}
+                className={`zen-icon-btn flex h-8 items-center justify-center gap-1.5 rounded text-[11px] tracking-[0.12em] ${
+                  muted ? `${hoverBg} ${mutedText}` : activeBg
+                }`}
+              >
+                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                <span>{muted ? '已静音' : '音效开'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="panel-toggle-music"
+                aria-pressed={musicEnabled}
+                onClick={onToggleMusic}
+                className={`zen-icon-btn flex h-8 items-center justify-center gap-1.5 rounded text-[11px] tracking-[0.12em] ${
+                  musicEnabled ? activeBg : `${hoverBg} ${mutedText}`
+                }`}
+              >
+                <Music2 className="h-3.5 w-3.5" />
+                <span>{musicEnabled ? '雅乐开' : '雅乐关'}</span>
+              </button>
+            </div>
             {[
               {
                 label: '光照',
@@ -674,7 +766,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <section
           aria-label="江南营造图鉴"
           data-testid="almanac-drawer"
-          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 max-h-[calc(100vh-8rem)] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-md p-4 sm:right-6 ${surface}`}
+          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 zen-scroll max-h-[calc(100vh-11.5rem)] sm:max-h-[calc(100vh-8rem)] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-md p-4 sm:right-6 ${surface}`}
         >
           <div className={`mb-3 flex items-baseline justify-between border-b pb-3 ${hairlineBorder}`}>
             <div>
@@ -741,7 +833,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <section
           aria-label="我的江南画卷"
           data-testid="library-drawer"
-          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 max-h-[calc(100vh-8rem)] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-md p-4 sm:right-6 ${surface}`}
+          className={`pointer-events-auto fixed top-[4.25rem] right-4 z-20 zen-scroll max-h-[calc(100vh-11.5rem)] sm:max-h-[calc(100vh-8rem)] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-md p-4 sm:right-6 ${surface}`}
         >
           <div className="mb-3 flex items-baseline justify-between">
             <h2 className="text-xs font-semibold tracking-[0.18em]">我的江南画卷</h2>
@@ -874,16 +966,39 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                         >
                           <Pencil className="h-3 w-3" />
                         </button>
-                        {!isCurrent && (
-                          <button
-                            type="button"
-                            aria-label={`删除 ${entry.name}`}
-                            onClick={() => onDeleteLibraryTown(entry.id)}
-                            className={`zen-icon-btn flex h-5 w-5 items-center justify-center rounded ${mutedText} hover:text-[#B43C27]`}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        )}
+                        {!isCurrent &&
+                          (confirmDeleteId === entry.id ? (
+                            <>
+                              <button
+                                type="button"
+                                data-testid={`library-confirm-delete-${entry.id}`}
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  onDeleteLibraryTown(entry.id);
+                                }}
+                                className="zen-icon-btn rounded bg-[#B43C27] px-2 py-0.5 text-[10px] text-[#FAF0DE]"
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className={`zen-icon-btn rounded px-1.5 py-0.5 text-[10px] ${mutedText} ${hoverBg}`}
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`删除 ${entry.name}`}
+                              title="删除此卷（不可恢复）"
+                              onClick={() => setConfirmDeleteId(entry.id)}
+                              className={`zen-icon-btn flex h-5 w-5 items-center justify-center rounded ${mutedText} hover:text-[#B43C27]`}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          ))}
                       </div>
                     </div>
                   </div>
@@ -916,10 +1031,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {/* 文件/分享静谧提示 */}
-      {fileNotice && !almanacToast && (
+      {fileNotice && (
         <div
           role="status"
-          className={`pointer-events-none fixed top-16 left-1/2 z-30 -translate-x-1/2 rounded-md px-4 py-1.5 text-xs tracking-[0.1em] ${surface} ${
+          data-testid="file-notice"
+          className={`pointer-events-none fixed left-1/2 z-30 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-md px-4 py-1.5 text-center text-xs leading-relaxed tracking-[0.1em] ${
+            almanacToast ? 'top-[6.75rem]' : 'top-16'
+          } ${surface} ${
             fileNotice.isError ? 'text-[#B43C27]' : ''
           }`}
         >
@@ -929,6 +1047,45 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* 底部：极简浮台（生长进度 + 矿物色点 + 精炼操作条） */}
       <div className="flex flex-col items-center gap-2">
+        {blockCount === 0 && !growthState.active && (
+          <div
+            data-testid="empty-island-hint"
+            className={`animate-float-in pointer-events-auto flex items-center gap-3 rounded-md px-4 py-2 text-xs tracking-[0.12em] ${surface}`}
+          >
+            <span>轻点水面，落下第一块青石</span>
+            <span aria-hidden="true" className={`h-3.5 w-px ${dividerBg}`} />
+            <button
+              type="button"
+              onClick={onRandomIsland}
+              className={`zen-icon-btn flex items-center gap-1 rounded px-2 py-0.5 text-[11px] ${activeBg}`}
+            >
+              <Shuffle className="h-3 w-3" />
+              <span>随机成镇</span>
+            </button>
+          </div>
+        )}
+
+        {showTips && blockCount > 0 && !growthState.active && (
+          <div
+            role="note"
+            data-testid="first-run-tips"
+            className={`animate-float-in pointer-events-auto flex max-w-[calc(100vw-2rem)] items-center gap-2.5 rounded-md py-1.5 pr-1.5 pl-3.5 text-[11px] tracking-[0.08em] ${surface}`}
+          >
+            <span className="leading-relaxed">
+              <span className="sm:hidden">轻点落块 · 长按拆除 · 单指旋转 · 双指缩放</span>
+              <span className="hidden sm:inline">左键落块 · 右键拆除 · 拖拽旋转 · 滚轮缩放 · Shift+拖拽连铺</span>
+            </span>
+            <button
+              type="button"
+              aria-label="知道了"
+              onClick={dismissTips}
+              className={`zen-icon-btn shrink-0 rounded px-2 py-0.5 ${activeBg}`}
+            >
+              知道了
+            </button>
+          </div>
+        )}
+
         {growthState.active && (
           <div
             data-testid="growth-banner"
@@ -995,29 +1152,36 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
 
         {/* 主操作浮条：筑屋 / 拆除 · 笔刷 · 撤销/重做 · 随机 · 更多(保存/加载/清空) */}
-        <div className={`pointer-events-auto relative flex h-10 items-center gap-1 rounded-md px-1.5 ${surface}`}>
-          <div className="flex items-center gap-0.5" role="group" aria-label="建造模式">
+        <div ref={moreMenuRef} className="pointer-events-auto relative max-w-full">
+        <div className={`zen-scroll-x flex h-10 items-center gap-1 overflow-x-auto rounded-md px-1.5 *:shrink-0 ${surface}`}>
+          <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="建造模式">
             <button
               type="button"
+              data-testid="btn-tool-build"
               onClick={() => onSelectToolMode('build')}
               aria-pressed={toolMode === 'build'}
+              aria-label="筑屋"
+              title="筑屋 (B)"
               className={`zen-icon-btn flex h-7 items-center gap-1.5 rounded px-2.5 text-xs tracking-[0.12em] whitespace-nowrap ${
                 toolMode === 'build' ? activeBg : `${hoverBg} ${mutedText}`
               }`}
             >
               <Hammer className="h-3.5 w-3.5" />
-              <span>筑屋</span>
+              <span className="hidden sm:inline">筑屋</span>
             </button>
             <button
               type="button"
+              data-testid="btn-tool-demolish"
               onClick={() => onSelectToolMode('demolish')}
               aria-pressed={toolMode === 'demolish'}
+              aria-label="拆除"
+              title="拆除 (X)，亦可右键 / 长按拆除"
               className={`zen-icon-btn flex h-7 items-center gap-1.5 rounded px-2.5 text-xs tracking-[0.12em] whitespace-nowrap ${
                 toolMode === 'demolish' ? activeBg : `${hoverBg} ${mutedText}`
               }`}
             >
               <Eraser className="h-3.5 w-3.5" />
-              <span>拆除</span>
+              <span className="hidden sm:inline">拆除</span>
             </button>
           </div>
 
@@ -1102,7 +1266,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             className={`zen-icon-btn flex h-7 items-center gap-1.5 rounded px-2.5 text-xs tracking-[0.12em] whitespace-nowrap ${hoverBg}`}
           >
             <Shuffle className="h-3.5 w-3.5 opacity-80" />
-            <span>随机</span>
+            <span className="hidden sm:inline">随机</span>
           </button>
 
           {/* 更多操作弹出菜单（保存 / 加载 / 清空），保持主栏极简 */}
@@ -1122,6 +1286,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           >
             <MoreHorizontal className="h-4 w-4" />
           </button>
+        </div>
 
           {moreMenuOpen && (
             <div
@@ -1174,7 +1339,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/json,.json"
+            accept=".txt,.json,text/plain,application/json"
             className="hidden"
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];

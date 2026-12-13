@@ -3,7 +3,8 @@ import { HudOverlay } from './components/HudOverlay';
 import type { AlmanacEntry } from './game/almanac';
 import type { BrushGrowthMode } from './game/brushRun';
 import type { SavedTownEntry } from './game/townLibrary';
-import { DEFAULT_PALETTE_ID, type PaletteId, type ToolMode } from './game/types';
+import { extractShareCodeFromHash } from './game/shareCodec';
+import { CANONICAL_PALETTE_IDS, DEFAULT_PALETTE_ID, type PaletteId, type ToolMode } from './game/types';
 import {
   DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
   applyEnvironmentUpdate,
@@ -11,19 +12,56 @@ import {
 } from './render/environmentSettings';
 import { JiangnanEngine, type GrowthStateSnapshot } from './scene/JiangnanEngine';
 
+const PREFS_STORAGE_KEY = 'pocket_jiangnan_prefs_v1';
+
+interface UserPrefs {
+  muted: boolean;
+  musicEnabled: boolean;
+  ambienceVolume: number;
+  palette: PaletteId;
+}
+
+const DEFAULT_PREFS: UserPrefs = {
+  muted: false,
+  musicEnabled: true,
+  ambienceVolume: 0.8,
+  palette: DEFAULT_PALETTE_ID,
+};
+
+function loadPrefs(): UserPrefs {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(PREFS_STORAGE_KEY) ?? 'null') as Partial<UserPrefs> | null;
+    if (!raw || typeof raw !== 'object') return DEFAULT_PREFS;
+    return {
+      muted: typeof raw.muted === 'boolean' ? raw.muted : DEFAULT_PREFS.muted,
+      musicEnabled: typeof raw.musicEnabled === 'boolean' ? raw.musicEnabled : DEFAULT_PREFS.musicEnabled,
+      ambienceVolume:
+        typeof raw.ambienceVolume === 'number' && raw.ambienceVolume >= 0 && raw.ambienceVolume <= 1
+          ? raw.ambienceVolume
+          : DEFAULT_PREFS.ambienceVolume,
+      palette: (CANONICAL_PALETTE_IDS as readonly string[]).includes(raw.palette as string)
+        ? (raw.palette as PaletteId)
+        : DEFAULT_PREFS.palette,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
 export default function App() {
+  const [initialPrefs] = useState(loadPrefs);
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<JiangnanEngine | null>(null);
   const photoHintTimerRef = useRef<number | null>(null);
   const fileNoticeTimerRef = useRef<number | null>(null);
   const almanacToastTimerRef = useRef<number | null>(null);
 
-  const [palette, setPalette] = useState<PaletteId>(DEFAULT_PALETTE_ID);
+  const [palette, setPalette] = useState<PaletteId>(initialPrefs.palette);
   const [toolMode, setToolMode] = useState<ToolMode>('build');
   const [brushLength, setBrushLength] = useState(1);
   const [brushMode, setBrushMode] = useState<BrushGrowthMode>('line');
-  const [muted, setMuted] = useState(false);
-  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [muted, setMuted] = useState(initialPrefs.muted);
+  const [musicEnabled, setMusicEnabled] = useState(initialPrefs.musicEnabled);
   const [photoMode, setPhotoMode] = useState(false);
   const [flyMode, setFlyMode] = useState(false);
   const [showPhotoHint, setShowPhotoHint] = useState(false);
@@ -36,7 +74,7 @@ export default function App() {
   const [environmentSettings, setEnvironmentSettings] = useState<BuildEnvironmentSettings>(
     DEFAULT_BUILD_ENVIRONMENT_SETTINGS,
   );
-  const [ambienceVolume, setAmbienceVolume] = useState(0.8);
+  const [ambienceVolume, setAmbienceVolume] = useState(initialPrefs.ambienceVolume);
   const [almanacUnlockedIds, setAlmanacUnlockedIds] = useState<string[]>([]);
   const [almanacToast, setAlmanacToast] = useState<AlmanacEntry | null>(null);
   const [libraryEntries, setLibraryEntries] = useState<SavedTownEntry[]>([]);
@@ -103,8 +141,33 @@ export default function App() {
       },
     });
     engineRef.current = engine;
+    engine.setPalette(initialPrefs.palette, true);
+    engine.setAmbienceVolume(initialPrefs.ambienceVolume);
+    if (!initialPrefs.musicEnabled) engine.setMusicEnabled(false);
+    if (initialPrefs.muted) engine.setMuted(true);
+
+    // 浏览器要求用户手势后才能出声：首次点击任意位置（含 HUD 按钮）即解锁
+    const unlockAudio = () => engine.unlockAudio();
+    window.addEventListener('pointerdown', unlockAudio, { capture: true, once: true });
+    window.addEventListener('keydown', unlockAudio, { capture: true, once: true });
+
+    // 页面已打开时粘贴他人短链（仅 hash 变化）也能直接展开对应画卷
+    const onHashChange = () => {
+      const code = extractShareCodeFromHash(window.location.hash);
+      if (!code) return;
+      try {
+        engine.loadFromShareCode(code);
+        showFileNotice('已展开受赠画卷，原画卷已备份至「我的画卷」。');
+      } catch {
+        showFileNotice('分享短链无法识别，可能已损坏。', true);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
 
     return () => {
+      window.removeEventListener('pointerdown', unlockAudio, { capture: true });
+      window.removeEventListener('keydown', unlockAudio, { capture: true });
+      window.removeEventListener('hashchange', onHashChange);
       if (photoHintTimerRef.current) window.clearTimeout(photoHintTimerRef.current);
       if (fileNoticeTimerRef.current) window.clearTimeout(fileNoticeTimerRef.current);
       if (almanacToastTimerRef.current) window.clearTimeout(almanacToastTimerRef.current);
@@ -113,7 +176,16 @@ export default function App() {
     };
   }, []);
 
-  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Escape, F, M
+  useEffect(() => {
+    try {
+      const prefs: UserPrefs = { muted, musicEnabled, ambienceVolume, palette };
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // 存储不可用（隐私模式等）时偏好仅本次会话有效
+    }
+  }, [muted, musicEnabled, ambienceVolume, palette]);
+
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Escape, F, M, B, X
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -147,6 +219,12 @@ export default function App() {
         if (!flyMode) {
           e.preventDefault();
           engineRef.current?.resetCameraView();
+        }
+      } else if ((e.key === 'b' || e.key === 'B' || e.key === 'x' || e.key === 'X') && !mod && !e.altKey) {
+        if (!flyMode && !photoMode) {
+          const mode: ToolMode = e.key.toLowerCase() === 'b' ? 'build' : 'demolish';
+          setToolMode(mode);
+          engineRef.current?.setToolMode(mode);
         }
       } else if (e.key === 'm' || e.key === 'M') {
         setMuted((prev) => {
@@ -257,7 +335,8 @@ export default function App() {
 
   const handleClearIsland = useCallback(() => {
     engineRef.current?.clearIsland();
-  }, []);
+    if (blockCount > 0) showFileNotice('水面已清空，原画卷已存入「我的画卷」，也可撤销恢复。');
+  }, [blockCount, showFileNotice]);
 
   const handleShareLink = useCallback(async () => {
     const engine = engineRef.current;

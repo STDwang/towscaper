@@ -1,0 +1,5 @@
+appId: wbapp_ZX0XLufUkmFj9IgVB30Etd
+name: 游戏橱窗
+localDir: D:\tmp_godot\site
+appType: web
+entryHtml: index.html

@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // 产物部署在子目录（/jiangnan/）下，资源必须用相对路径，否则 /assets/...
+    // 会指向站点根目录导致 404、页面空白。相对 base 在根目录部署时同样正常。
+    base: './',
     plugins: [
       react(),
       tailwindcss(),

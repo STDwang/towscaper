@@ -183,11 +183,13 @@ export function computeResetCameraPose(
 
   const vFov = THREE.MathUtils.degToRad(Math.max(15, fovDeg));
   const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * Math.max(0.5, aspect));
-  const fitR = bounds.radiusXZ * 1.32 + bounds.maxY * 0.35;
-  const distV = fitR / Math.sin(vFov * 0.5);
-  const distH = fitR / Math.sin(hFov * 0.5);
+  // 38° 俯角下岛的纵向投影约为水平半径的 0.62 倍，纵横分别取景，避免竖屏下过度拉远
+  const fitH = bounds.radiusXZ * 1.06 + bounds.maxY * 0.15;
+  const fitV = bounds.radiusXZ * 0.72 + bounds.maxY * 0.45;
+  const distV = fitV / Math.sin(vFov * 0.5);
+  const distH = fitH / Math.sin(hFov * 0.5);
   const dist = THREE.MathUtils.clamp(
-    Math.max(distV, distH, 16.5),
+    Math.max(distV, distH, 12),
     CAMERA_LIMITS.minDistance,
     CAMERA_LIMITS.maxDistance,
   );
