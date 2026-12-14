@@ -7,7 +7,7 @@
 export const CLICK_SLOP_PX = 6;
 export const LONG_PRESS_MS = 420;
 
-export type GestureMode = 'idle' | 'pending' | 'orbit' | 'paint' | 'pinch';
+export type GestureMode = 'idle' | 'pending' | 'orbit' | 'paint' | 'raise' | 'pinch';
 
 export interface ActivePointer {
   id: number;
@@ -17,6 +17,7 @@ export interface ActivePointer {
   startY: number;
   button: number;
   shiftKey: boolean;
+  canRaise: boolean;
   pointerType: string;
   downAtMs: number;
 }
@@ -27,6 +28,9 @@ export type GestureEvent =
   | { type: 'paint_start'; x: number; y: number }
   | { type: 'paint_move'; x: number; y: number }
   | { type: 'paint_end' }
+  | { type: 'raise_start'; x: number; y: number }
+  | { type: 'raise_move'; x: number; y: number; totalDy: number }
+  | { type: 'raise_end' }
   | { type: 'orbit_move'; dx: number; dy: number }
   | { type: 'pinch'; scaleFactor: number; panDx: number; panDy: number };
 
@@ -53,6 +57,7 @@ export class GestureStateMachine {
     shiftKey: boolean;
     pointerType: string;
     nowMs: number;
+    canRaise?: boolean;
   }): GestureEvent[] {
     const ptr: ActivePointer = {
       id: input.id,
@@ -62,6 +67,7 @@ export class GestureStateMachine {
       startY: input.y,
       button: input.button,
       shiftKey: input.shiftKey,
+      canRaise: Boolean(input.canRaise),
       pointerType: input.pointerType,
       downAtMs: input.nowMs,
     };
@@ -72,7 +78,9 @@ export class GestureStateMachine {
       this.mode = 'pinch';
       this.longPressTriggered = false;
       this.syncPinchReference();
-      return prevMode === 'paint' ? [{ type: 'paint_end' }] : [];
+      if (prevMode === 'paint') return [{ type: 'paint_end' }];
+      if (prevMode === 'raise') return [{ type: 'raise_end' }];
+      return [];
     }
 
     this.longPressTriggered = false;
@@ -119,9 +127,22 @@ export class GestureStateMachine {
       return [{ type: 'paint_move', x: input.x, y: input.y }];
     }
 
+    if (this.mode === 'raise') {
+      return [{ type: 'raise_move', x: input.x, y: input.y, totalDy: input.y - ptr.startY }];
+    }
+
     if (this.mode === 'pending') {
-      const travel = Math.hypot(ptr.x - ptr.startX, ptr.y - ptr.startY);
+      const totalDx = ptr.x - ptr.startX;
+      const totalDy = ptr.y - ptr.startY;
+      const travel = Math.hypot(totalDx, totalDy);
       if (travel >= CLICK_SLOP_PX) {
+        if (ptr.canRaise && ptr.button === 0 && Math.abs(totalDy) >= Math.abs(totalDx) * 1.15) {
+          this.mode = 'raise';
+          return [
+            { type: 'raise_start', x: ptr.startX, y: ptr.startY },
+            { type: 'raise_move', x: ptr.x, y: ptr.y, totalDy },
+          ];
+        }
         this.mode = 'orbit';
         return [{ type: 'orbit_move', dx, dy }];
       }
@@ -158,6 +179,8 @@ export class GestureStateMachine {
     const events: GestureEvent[] = [];
     if (this.mode === 'paint') {
       events.push({ type: 'paint_end' });
+    } else if (this.mode === 'raise') {
+      events.push({ type: 'raise_end' });
     } else if (this.mode === 'pending' && !this.longPressTriggered) {
       if (ptr.button === 2) {
         events.push({ type: 'tap_demolish', x: input.x, y: input.y });

@@ -297,6 +297,32 @@ test('GestureStateMachine distinguishes tap, orbit, Shift+drag paint, touch long
   assert.deepEqual(gm.onPointerUp({ id: 4, x: 100, y: 100 }), []);
 });
 
+test('GestureStateMachine enters raise mode on vertical drag from roof top, preserves orbit & tap', () => {
+  const gm = new GestureStateMachine();
+
+  // Vertical drag with canRaise -> raise_start, raise_move, raise_end
+  assert.deepEqual(
+    gm.onPointerDown({ id: 10, x: 100, y: 200, button: 0, shiftKey: false, pointerType: 'mouse', nowMs: 0, canRaise: true }),
+    [],
+  );
+  const evs = gm.onPointerMove({ id: 10, x: 102, y: 160 });
+  assert.equal(gm.getMode(), 'raise');
+  assert.equal(evs[0]?.type, 'raise_start');
+  assert.equal(evs[1]?.type, 'raise_move');
+  assert.deepEqual(gm.onPointerUp({ id: 10, x: 102, y: 140 }), [{ type: 'raise_end' }]);
+
+  // Horizontal drag with canRaise -> orbit (does not hijack camera rotation)
+  gm.onPointerDown({ id: 11, x: 100, y: 200, button: 0, shiftKey: false, pointerType: 'mouse', nowMs: 10, canRaise: true });
+  const horiz = gm.onPointerMove({ id: 11, x: 140, y: 202 });
+  assert.equal(gm.getMode(), 'orbit');
+  assert.equal(horiz[0]?.type, 'orbit_move');
+  gm.onPointerUp({ id: 11, x: 140, y: 202 });
+
+  // Short click with canRaise -> still tap_build
+  gm.onPointerDown({ id: 12, x: 100, y: 200, button: 0, shiftKey: false, pointerType: 'mouse', nowMs: 20, canRaise: true });
+  assert.deepEqual(gm.onPointerUp({ id: 12, x: 101, y: 199 }), [{ type: 'tap_build', x: 101, y: 199 }]);
+});
+
 // ============================================================================
 // 6. Street-Level Fly Camera (FOV, Collision & Wall Sliding)
 // ============================================================================

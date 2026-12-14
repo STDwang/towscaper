@@ -483,6 +483,21 @@ export class JiangnanEngine {
   private paintStrokeBefore: VoxelData[] = [];
   private paintStrokeAfter: VoxelData[] = [];
   private paintStrokeVisited = new Set<string>();
+  private raisePending: {
+    quadId: number;
+    startTopY: number;
+    camPos: THREE.Vector3;
+    camTarget: THREE.Vector3;
+  } | null = null;
+  private raiseActive: {
+    quadId: number;
+    baseTopY: number;
+    currentTopY: number;
+    before: Map<string, VoxelData>;
+  } | null = null;
+  private lastCursorRippleMs = 0;
+  private lastCursorRipplePos = new THREE.Vector2(Number.NaN, Number.NaN);
+  private lastCursorBirdMs = 0;
 
   // 9 Ported Systems: Quality, Almanac, Town Library, Growth Player, Fly Mode, Walker Crowd
   private gpuRendererLabel = '';
@@ -905,7 +920,7 @@ export class JiangnanEngine {
 
     this.tiltShiftPass = new ShaderPass(TiltShiftVignetteShader);
     this.tiltShiftPass.uniforms.uResolution.value.set(w, h);
-    this.tiltShiftPass.enabled = false;
+    this.tiltShiftPass.enabled = true;
     this.composer.addPass(this.tiltShiftPass);
 
     this.composer.addPass(new OutputPass());
@@ -2975,6 +2990,103 @@ export class JiangnanEngine {
     return null;
   }
 
+  /**
+   * 检测指针是否按在已有建筑/台基的顶面（+Y），返回该列当前最高层 y，供「拖拽拔高/降层」手势使用。
+   */
+  private pickTopColumn(
+    clientX: number,
+    clientY: number,
+  ): { quadId: number; topY: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const proxyHits = this.raycaster.intersectObjects(this.proxyGroup.children, false);
+    if (proxyHits.length === 0) return null;
+    const hit = proxyHits[0]!;
+    if ((hit.faceIndex ?? 99) > 1) return null;
+    const hitCoord = hit.object.userData.coord as VoxelCoord | undefined;
+    if (!hitCoord) return null;
+    let topY = hitCoord.y;
+    while (topY + 1 < V2_MAX_LAYERS && this.grid.has(coordKey(hitCoord.quadId, topY + 1))) {
+      topY++;
+    }
+    return { quadId: hitCoord.quadId, topY };
+  }
+
+  private applyDragRaiseTarget(desiredTopY: number): void {
+    const active = this.raiseActive;
+    if (!active) return;
+    const clamped = Math.max(0, Math.min(V2_MAX_LAYERS - 1, desiredTopY));
+    if (clamped === active.currentTopY) return;
+    const quad = this.quadGrid.quads[active.quadId];
+    if (!quad) return;
+
+    this.almanac.hand(() => {
+      if (clamped > active.currentTopY) {
+        const ops: EditOp[] = [];
+        let lastY = active.currentTopY;
+        let startled = 0;
+        for (let y = active.currentTopY + 1; y <= clamped; y++) {
+          const k = coordKey(active.quadId, y);
+          if (!this.inV2Bounds(active.quadId, y) || this.grid.has(k)) continue;
+          startled += this.disturbSparrowsNearEdit(active.quadId, y);
+          const voxel: VoxelData = {
+            quadId: active.quadId,
+            y,
+            palette: this.palette,
+            placedAt: this.elapsedTime,
+          };
+          this.grid.set(k, voxel);
+          ops.push({
+            type: 'add',
+            quadId: voxel.quadId,
+            y: voxel.y,
+            palette: voxel.palette,
+            placedAt: voxel.placedAt,
+          });
+          this.registerCellAnim(voxel.quadId, voxel.y, 1);
+          this.registerNeighborsAnim(voxel.quadId, voxel.y);
+          lastY = y;
+        }
+        active.currentTopY = clamped;
+        if (ops.length > 0) {
+          this.skeletonSession.applyEdits(this.grid, ops);
+          this.audio.playPlace(lastY, this.computeSpatialAt(quad.center.x, lastY, quad.center.z));
+          this.rebuildWorldFromSkeleton(true, {
+            quadId: active.quadId,
+            y: lastY,
+            startledBirdsCount: startled,
+          });
+        }
+      } else {
+        const ops: EditOp[] = [];
+        let lastRemovedY = active.currentTopY;
+        for (let y = active.currentTopY; y > clamped; y--) {
+          const k = coordKey(active.quadId, y);
+          const prev = this.grid.get(k);
+          if (!prev) continue;
+          this.disturbSparrowsNearEdit(active.quadId, y);
+          this.grid.delete(k);
+          ops.push({ type: 'remove', quadId: active.quadId, y });
+          this.demolishInk.spawn(quad, y, prev.palette);
+          this.registerNeighborsAnim(active.quadId, y);
+          lastRemovedY = y;
+        }
+        active.currentTopY = clamped;
+        if (ops.length > 0) {
+          this.skeletonSession.applyEdits(this.grid, ops);
+          this.audio.playDemolish(
+            lastRemovedY,
+            this.computeSpatialAt(quad.center.x, lastRemovedY, quad.center.z),
+          );
+          this.rebuildWorldFromSkeleton(true);
+        }
+      }
+    });
+  }
+
   private performAction(
     clientX: number,
     clientY: number,
@@ -3142,6 +3254,64 @@ export class JiangnanEngine {
           this.paintStrokeAfter = [];
           this.paintStrokeVisited.clear();
         }
+      } else if (ev.type === 'raise_start') {
+        if (this.raisePending) {
+          const { quadId, startTopY, camPos, camTarget } = this.raisePending;
+          this.controls.enabled = false;
+          this.camera.position.copy(camPos);
+          this.controls.target.copy(camTarget);
+          this.controls.update();
+          const before = new Map<string, VoxelData>();
+          for (let y = 0; y < V2_MAX_LAYERS; y++) {
+            const k = coordKey(quadId, y);
+            const v = this.grid.get(k);
+            if (v) before.set(k, { ...v });
+          }
+          this.raiseActive = {
+            quadId,
+            baseTopY: startTopY,
+            currentTopY: startTopY,
+            before,
+          };
+          this.hoverPreview.hide();
+          this.renderer.domElement.style.cursor = 'ns-resize';
+        }
+      } else if (ev.type === 'raise_move') {
+        if (this.raiseActive) {
+          const steps = Math.round(-ev.totalDy / 34);
+          this.applyDragRaiseTarget(this.raiseActive.baseTopY + steps);
+        }
+      } else if (ev.type === 'raise_end') {
+        if (this.raiseActive) {
+          const { quadId, before } = this.raiseActive;
+          this.raiseActive = null;
+          this.raisePending = null;
+          this.controls.enabled = !this.flyMode;
+          this.renderer.domElement.style.cursor = 'default';
+          const beforeList: VoxelData[] = [];
+          const afterList: VoxelData[] = [];
+          for (let y = 0; y < V2_MAX_LAYERS; y++) {
+            const k = coordKey(quadId, y);
+            const prev = before.get(k);
+            const curr = this.grid.get(k);
+            if (prev && !curr) {
+              beforeList.push(prev);
+            } else if (!prev && curr) {
+              afterList.push({ ...curr });
+            }
+          }
+          if (beforeList.length > 0 || afterList.length > 0) {
+            this.history.push({
+              label: 'drag_raise',
+              before: beforeList,
+              after: afterList,
+            });
+            this.emitStats();
+            this.persistCurrentIsland();
+          }
+        } else {
+          this.raisePending = null;
+        }
       }
     }
   }
@@ -3176,6 +3346,38 @@ export class JiangnanEngine {
     this.renderer.domElement.style.cursor = 'default';
     this.hoverPreview.setTarget(quad, picked.coord.y, picked.isDemolish, false);
     this.waterGridOverlay?.setCursor(quad.center.x, quad.center.z, true, false);
+
+    // 光标拨弄互动（对标 Tiny Glade）：划过水面生淡墨涟漪、靠近栖息飞鸟轻惊起飞
+    const isEmptyWater =
+      picked.coord.y === 0 && !picked.isDemolish && !this.grid.has(coordKey(picked.coord.quadId, 0));
+    if (isEmptyWater && now - this.lastCursorRippleMs >= 160) {
+      const prev = this.lastCursorRipplePos;
+      const moved = Number.isNaN(prev.x)
+        ? Infinity
+        : Math.hypot(quad.center.x - prev.x, quad.center.z - prev.y);
+      if (moved >= 0.55) {
+        this.lastCursorRippleMs = now;
+        this.lastCursorRipplePos.set(quad.center.x, quad.center.z);
+        this.spawnWaterImpact(quad.center.x, quad.center.z, 0.34);
+      }
+    }
+    if (now - this.lastCursorBirdMs >= 320) {
+      const [yLo, yHi] = voxelLayerYRange(picked.coord.y);
+      const hoverY = (yLo + yHi) * 0.5;
+      for (const bird of this.birds) {
+        if (!bird.perch || bird.state !== 'perched') continue;
+        const distXZ = Math.hypot(bird.perch.pos.x - quad.center.x, bird.perch.pos.z - quad.center.z);
+        if (distXZ <= 1.25 && Math.abs(bird.perch.pos.y - hoverY) <= 1.4) {
+          this.lastCursorBirdMs = now;
+          this.beginBirdTakeoff(bird, true);
+          this.audio.playBirdFlutter(
+            this.computeSpatialAt(bird.position.x, bird.position.y, bird.position.z),
+            bird.species === 'egret',
+          );
+          break;
+        }
+      }
+    }
   }
 
   private bindEvents(): void {
@@ -3190,6 +3392,20 @@ export class JiangnanEngine {
         dom.style.cursor = 'grabbing';
         return;
       }
+      this.raisePending = null;
+      let canRaise = false;
+      if (e.button === 0 && !e.shiftKey && this.toolMode === 'build') {
+        const col = this.pickTopColumn(e.clientX, e.clientY);
+        if (col) {
+          canRaise = true;
+          this.raisePending = {
+            quadId: col.quadId,
+            startTopY: col.topY,
+            camPos: this.camera.position.clone(),
+            camTarget: this.controls.target.clone(),
+          };
+        }
+      }
       const events = this.gestureMachine.onPointerDown({
         id: e.pointerId,
         x: e.clientX,
@@ -3198,6 +3414,7 @@ export class JiangnanEngine {
         shiftKey: e.shiftKey,
         pointerType: e.pointerType,
         nowMs: performance.now(),
+        canRaise,
       });
       this.handleGestureEvents(events);
     };
@@ -3532,6 +3749,7 @@ export class JiangnanEngine {
     if (this.tiltShiftPass) {
       this.tiltShiftPass.enabled = !this.isSoftwareGl;
       const tu = this.tiltShiftPass.uniforms;
+      tu.uNight.value = this.nightFactor;
       tu.uRain.value = au.uRain.value;
       tu.uFog.value = au.uFog.value;
       tu.uCloud.value = cover;

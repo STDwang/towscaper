@@ -5,12 +5,25 @@ import type { RoofPatch } from './types';
  * 高度场屋面参数（严格遵循 docs/05 第 4.2 节）
  * 纯函数模块，严禁依赖 three，供骨架测试、素模屋面网格与山墙/马头墙顶边采样共用。
  */
+/** 名义平均坡度（旧版线性高度场坡度，保留导出以兼容既有引用） */
 export const ROOF_SLOPE = 0.75;
+/**
+ * 反宇凹曲屋面剖面：h(d) = ROOF_EAVE_SLOPE·d + ROOF_CURVE_K·d²
+ * 檐口处坡度缓（≈24°），越近屋脊越陡（d = 0.5 处 ≈ 52°），形成江南屋面「上尊而宇卑」的下凹曲线。
+ */
+export const ROOF_EAVE_SLOPE = 0.45;
+export const ROOF_CURVE_K = 0.85;
 export const ROOF_MAX_HEIGHT = 0.62;
 export const ROOF_FLAT_HEIGHT = 0.25;
 export const ROOF_EAVE_OVERHANG = 0.22;
-export const ROOF_EAVE_CORNER_LIFT = 0.05;
+/** 外凸檐角起翘量（飞檐翘角），按二次缓动沿檐线抬升 */
+export const ROOF_EAVE_CORNER_LIFT = 0.11;
 export const ROOF_THICKNESS = 0.05;
+
+/** 反宇剖面：到檐边水平距离 d → 屋面高度（未封顶） */
+export function roofProfile(d: number): number {
+  return ROOF_EAVE_SLOPE * d + ROOF_CURVE_K * d * d;
+}
 
 /**
  * 二维点到线段的欧氏距离（XZ 平面）
@@ -86,7 +99,7 @@ export function roofHeightAt(patch: RoofPatch, x: number, z: number): number {
     return ROOF_FLAT_HEIGHT;
   }
 
-  const h = ROOF_SLOPE * Math.sqrt(minDistSq);
+  const h = roofProfile(Math.sqrt(minDistSq));
   return h < ROOF_MAX_HEIGHT ? h : ROOF_MAX_HEIGHT;
 }
 
