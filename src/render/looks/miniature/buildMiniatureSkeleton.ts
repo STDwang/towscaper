@@ -4,9 +4,12 @@ import {
   normalizePaletteId,
   type IrregularQuadGrid,
   type PaletteId,
+  type VoxelData,
 } from '../../../game/types';
 import { lifePropKey } from '../../../game/placementChain';
+import { findQuadAtPoint } from '../../../game/quadGrid';
 import { LAYER_HEIGHT, PLINTH_HEIGHT, levelTopY } from '../../../skeleton/constants';
+import { hashFloat } from '../../../skeleton/hash';
 import { evaluateLifeProps, type LifeProp } from '../../../skeleton/props';
 import {
   ROOF_EAVE_CORNER_LIFT,
@@ -39,6 +42,8 @@ export interface MiniatureLookOptions {
   lifeProps?: readonly LifeProp[];
   /** S6：待萌发生活小物表（lifePropKey -> sproutStartTime，落块 +0.50s 后破土长出） */
   propSprouts?: ReadonlyMap<string, number>;
+  /** 第二期：可选体素表，用于渲染玩家手绘的造园（竹林/花圃/荷塘）、青石小径与点击换装饰 */
+  voxels?: ReadonlyMap<string, VoxelData>;
 }
 
 export interface MiniatureLookHandle {
@@ -3395,6 +3400,19 @@ export function buildMiniatureLook(
     buckets.water_accent,
     options?.propSprouts,
   );
+  if (options?.voxels && options.voxels.size > 0) {
+    buildPlayerCraftedDetails(
+      skeleton,
+      grid,
+      options.voxels,
+      buckets.plinth,
+      buckets.wood,
+      buckets.wall_ink,
+      buckets.opening,
+      buckets.water_accent,
+      seed,
+    );
+  }
 
   const createdGeometries: THREE.BufferGeometry[] = [];
   const createdMaterials: THREE.Material[] = [];
@@ -4693,6 +4711,407 @@ function buildLifePropsGeometry(
       }
     }
     for (const b of allPropBuckets) b.setCellAnim(undefined);
+  }
+}
+
+function buildPlayerCraftedDetails(
+  skeleton: Skeleton,
+  grid: IrregularQuadGrid,
+  voxels: ReadonlyMap<string, VoxelData>,
+  plinthBucket: GeometryBucket,
+  woodBucket: GeometryBucket,
+  wallBucket: GeometryBucket,
+  openingBucket: GeometryBucket,
+  foliageBucket: GeometryBucket,
+  seed: number,
+): void {
+  const occupiedPlinthQuads = new Set<number>();
+  for (const m of skeleton.masses) {
+    for (const c of m.cells) {
+      if (c.y === 1) occupiedPlinthQuads.add(c.quadId);
+    }
+  }
+
+  const plinthByQuad = new Map<number, Plinth>();
+  for (const pl of skeleton.plinths) {
+    plinthByQuad.set(pl.quadId, pl);
+  }
+
+  // 1) 造园笔刷「植」（竹林 / 花圃 / 荷塘）、青石小径与空台基装饰变体
+  for (const voxel of voxels.values()) {
+    if (voxel.y !== 0) continue;
+    const hasGarden = voxel.garden !== undefined;
+    const hasPath = Boolean(voxel.path);
+    const hasPlinthVar = (voxel.variant ?? 0) > 0;
+    if (!hasGarden && !hasPath && !hasPlinthVar) continue;
+    if (occupiedPlinthQuads.has(voxel.quadId)) continue;
+
+    const quad = grid.quads[voxel.quadId];
+    const plinth = plinthByQuad.get(voxel.quadId);
+    if (!quad || !plinth) continue;
+
+    const cx = quad.center.x;
+    const cz = quad.center.z;
+    const baseY = plinth.height;
+    const e0 = normalizeXZ(
+      quad.verts[1].x - quad.verts[0].x,
+      quad.verts[1].z - quad.verts[0].z,
+    );
+    const right = e0;
+    const fwd: Vec3 = { x: -right.z, y: 0, z: right.x };
+    const diagA = normalizeXZ(right.x + fwd.x, right.z + fwd.z);
+    const diagB = normalizeXZ(-right.x + fwd.x, -right.z + fwd.z);
+
+    // 1a) 青石小径：台基暖青石板 + 自动衔接相邻小径/门前石板 + 临水石阶
+    if (hasPath) {
+      const slabTones = ['#D2CBB8', '#C6BFAE', '#DBD4C2'];
+      const slabH = 0.016;
+      const slabY = baseY + slabH * 0.5;
+      // 中心主石板
+      plinthBucket.setHexColor(slabTones[voxel.quadId % slabTones.length]);
+      plinthBucket.addOrientedBox(
+        { x: cx, y: slabY, z: cz },
+        right,
+        UP,
+        fwd,
+        0.22,
+        slabH * 0.5,
+        0.22,
+      );
+
+      // 与相邻小径或一层建筑门口自动衔接石板带
+      for (let ei = 0; ei < 4; ei++) {
+        const nbId = quad.edges[ei].neighborId;
+        if (nbId === null) continue;
+        const nbGround = voxels.get(`${nbId},0`);
+        const nbHasPath = Boolean(nbGround?.path);
+        const nbHasBldg = occupiedPlinthQuads.has(nbId);
+        if (!nbHasPath && !nbHasBldg) continue;
+        const nbQuad = grid.quads[nbId];
+        if (!nbQuad) continue;
+        const dir = normalizeXZ(nbQuad.center.x - cx, nbQuad.center.z - cz);
+        const side: Vec3 = { x: -dir.z, y: 0, z: dir.x };
+        const span = Math.hypot(nbQuad.center.x - cx, nbQuad.center.z - cz) * 0.52;
+        plinthBucket.setHexColor(slabTones[(voxel.quadId + ei + 1) % slabTones.length]);
+        plinthBucket.addOrientedBox(
+          { x: cx + dir.x * span * 0.5, y: slabY - 0.001, z: cz + dir.z * span * 0.5 },
+          side,
+          UP,
+          dir,
+          0.16,
+          slabH * 0.48,
+          span * 0.52,
+        );
+      }
+
+      // 临水无埠头边自动生出 2 级下水青石小阶
+      for (const we of plinth.waterEdges) {
+        if (we.hasDock) continue;
+        const mx = (we.a.x + we.b.x) * 0.5;
+        const mz = (we.a.z + we.b.z) * 0.5;
+        const segRight = normalizeXZ(we.b.x - we.a.x, we.b.z - we.a.z);
+        plinthBucket.setHexColor('#C4BCAE');
+        plinthBucket.addOrientedBox(
+          { x: mx + we.outward.x * 0.09, y: baseY - 0.08, z: mz + we.outward.z * 0.09 },
+          segRight,
+          UP,
+          we.outward,
+          0.22,
+          0.06,
+          0.08,
+        );
+        plinthBucket.addOrientedBox(
+          { x: mx + we.outward.x * 0.21, y: baseY - 0.20, z: mz + we.outward.z * 0.21 },
+          segRight,
+          UP,
+          we.outward,
+          0.22,
+          0.06,
+          0.08,
+        );
+      }
+    }
+
+    // 1b) 造园笔刷「植」：竹林 / 花圃 / 荷塘
+    if (voxel.garden === 'bamboo') {
+      // 石圈竹圃 + 6 竿青翠江南修竹 + 微风摆动竹叶
+      plinthBucket.setHexColor('#AEB5AE');
+      plinthBucket.addOrientedBox(
+        { x: cx, y: baseY + 0.022, z: cz },
+        right,
+        UP,
+        fwd,
+        0.30,
+        0.022,
+        0.30,
+      );
+      const bambooCols = ['#5A8054', '#6C9363', '#4B6E47'];
+      const stalks: Array<[number, number, number, number]> = [
+        [-0.14, -0.10, 0.96, 0],
+        [0.02, -0.16, 1.14, 1],
+        [0.15, -0.06, 0.84, 2],
+        [-0.10, 0.12, 1.06, 1],
+        [0.12, 0.14, 0.90, 0],
+        [0.0, 0.02, 1.22, 2],
+      ];
+      for (let si = 0; si < stalks.length; si++) {
+        const [ox, oz, h, ci] = stalks[si];
+        const leanX = (hashFloat(voxel.quadId, si * 3 + 1, seed, 960) - 0.5) * 0.08;
+        const leanZ = (hashFloat(voxel.quadId, si * 3 + 2, seed, 961) - 0.5) * 0.08;
+        const bx = cx + right.x * ox + fwd.x * oz;
+        const bz = cz + right.z * ox + fwd.z * oz;
+        const tx = bx + leanX;
+        const tz = bz + leanZ;
+        foliageBucket.setHexColor(bambooCols[ci]);
+        foliageBucket.addBeam(
+          { x: bx, y: baseY + 0.03, z: bz },
+          { x: tx, y: baseY + h, z: tz },
+          0.022,
+        );
+        // 顶部两簇随风轻摆竹叶
+        const swayAnchor: Vec3 = { x: tx, y: baseY + h, z: tz };
+        const phase = hashFloat(voxel.quadId, si, seed, 962) * Math.PI * 2;
+        foliageBucket.setWindSway(swayAnchor, phase);
+        foliageBucket.setHexColor(bambooCols[(ci + 1) % bambooCols.length]);
+        foliageBucket.addOrientedBox(
+          { x: tx + right.x * 0.06, y: baseY + h - 0.05, z: tz + right.z * 0.06 },
+          diagA,
+          UP,
+          diagB,
+          0.11,
+          0.04,
+          0.07,
+        );
+        foliageBucket.addOrientedBox(
+          { x: tx - fwd.x * 0.05, y: baseY + h - 0.14, z: tz - fwd.z * 0.05 },
+          right,
+          UP,
+          fwd,
+          0.09,
+          0.035,
+          0.08,
+        );
+        foliageBucket.setCellAnim(undefined);
+      }
+    } else if (voxel.garden === 'flowerbed') {
+      // 宋画花圃：矮石花坛 + 丰盈绿篱 + 淡粉/月白/秋香花簇
+      plinthBucket.setHexColor('#B4B9B1');
+      plinthBucket.addOrientedBox(
+        { x: cx, y: baseY + 0.045, z: cz },
+        right,
+        UP,
+        fwd,
+        0.34,
+        0.045,
+        0.34,
+      );
+      foliageBucket.setHexColor('#587B50');
+      foliageBucket.addOrientedBox(
+        { x: cx, y: baseY + 0.11, z: cz },
+        right,
+        UP,
+        fwd,
+        0.29,
+        0.055,
+        0.29,
+      );
+      foliageBucket.setHexColor('#6B8E60');
+      foliageBucket.addOrientedBox(
+        { x: cx + right.x * 0.04, y: baseY + 0.165, z: cz + right.z * 0.04 },
+        diagA,
+        UP,
+        diagB,
+        0.20,
+        0.045,
+        0.20,
+      );
+      const bloomPalette = ['#E4A6AE', '#EFE3C8', '#D8A26E', '#9BB7B8'];
+      const spots: Array<[number, number, number]> = [
+        [-0.14, -0.10, 0.175],
+        [0.13, -0.11, 0.18],
+        [-0.12, 0.13, 0.185],
+        [0.14, 0.12, 0.17],
+        [0.01, 0.02, 0.215],
+        [-0.03, -0.16, 0.165],
+      ];
+      for (let bi = 0; bi < spots.length; bi++) {
+        const [ox, oz, by] = spots[bi];
+        wallBucket.setHexColor(bloomPalette[(voxel.quadId + bi) % bloomPalette.length]);
+        wallBucket.addOrientedBox(
+          { x: cx + right.x * ox + fwd.x * oz, y: baseY + by, z: cz + right.z * ox + fwd.z * oz },
+          bi % 2 === 0 ? right : diagA,
+          UP,
+          bi % 2 === 0 ? fwd : diagB,
+          0.042,
+          0.028,
+          0.042,
+        );
+      }
+    } else if (voxel.garden === 'lotus') {
+      // 庭院方塘荷池：四围石池沿 + 碧水池面 + 荷叶荷花 + 岸边芦苇
+      plinthBucket.setHexColor('#B4BAB4');
+      for (const [ox, oz, hw, hd] of [
+        [0, 0.34, 0.38, 0.04],
+        [0, -0.34, 0.38, 0.04],
+        [0.34, 0, 0.04, 0.30],
+        [-0.34, 0, 0.04, 0.30],
+      ] as Array<[number, number, number, number]>) {
+        plinthBucket.addOrientedBox(
+          { x: cx + right.x * ox + fwd.x * oz, y: baseY + 0.045, z: cz + right.z * ox + fwd.z * oz },
+          right,
+          UP,
+          fwd,
+          hw,
+          0.045,
+          hd,
+        );
+      }
+      foliageBucket.setHexColor('#4F7A74');
+      foliageBucket.addOrientedBox(
+        { x: cx, y: baseY + 0.028, z: cz },
+        right,
+        UP,
+        fwd,
+        0.30,
+        0.015,
+        0.30,
+      );
+      for (const [ox, oz, rad] of [
+        [-0.12, -0.08, 0.10],
+        [0.11, 0.09, 0.095],
+        [-0.08, 0.14, 0.08],
+        [0.14, -0.12, 0.085],
+      ] as Array<[number, number, number]>) {
+        const px = cx + right.x * ox + fwd.x * oz;
+        const pz = cz + right.z * ox + fwd.z * oz;
+        foliageBucket.setHexColor('#5D8458');
+        foliageBucket.addOrientedBox({ x: px, y: baseY + 0.05, z: pz }, right, UP, fwd, rad, 0.008, rad);
+        foliageBucket.addOrientedBox({ x: px, y: baseY + 0.051, z: pz }, diagA, UP, diagB, rad * 0.94, 0.008, rad * 0.94);
+      }
+      // 两朵荷花
+      for (const [ox, oz, col] of [
+        [-0.06, -0.04, '#E8B2BA'],
+        [0.09, 0.06, '#F4EAE0'],
+      ] as Array<[number, number, string]>) {
+        const bx = cx + right.x * ox + fwd.x * oz;
+        const bz = cz + right.z * ox + fwd.z * oz;
+        wallBucket.setHexColor(col);
+        wallBucket.addOrientedBox({ x: bx, y: baseY + 0.09, z: bz }, diagA, UP, diagB, 0.036, 0.028, 0.036);
+      }
+    } else if (!hasPath && hasPlinthVar) {
+      // 空台基点击换装饰：1 = 石茶桌石凳，2 = 盆景几架，3 = 庭院高石灯
+      const v = voxel.variant ?? 0;
+      if (v === 1) {
+        plinthBucket.setHexColor('#CFCBBF');
+        plinthBucket.addOrientedBox({ x: cx, y: baseY + 0.10, z: cz }, right, UP, fwd, 0.07, 0.10, 0.07);
+        plinthBucket.addOrientedBox({ x: cx, y: baseY + 0.22, z: cz }, diagA, UP, diagB, 0.17, 0.025, 0.17);
+        for (const s of [-0.26, 0.26]) {
+          plinthBucket.addOrientedBox(
+            { x: cx + right.x * s, y: baseY + 0.075, z: cz + right.z * s },
+            right,
+            UP,
+            fwd,
+            0.065,
+            0.075,
+            0.065,
+          );
+        }
+      } else if (v === 2) {
+        woodBucket.setHexColor('#6B4A35');
+        woodBucket.addOrientedBox({ x: cx, y: baseY + 0.13, z: cz }, right, UP, fwd, 0.16, 0.13, 0.12);
+        foliageBucket.setHexColor('#5F8459');
+        foliageBucket.addOrientedBox({ x: cx, y: baseY + 0.34, z: cz }, diagA, UP, diagB, 0.14, 0.10, 0.14);
+        wallBucket.setHexColor('#E8B4BC');
+        wallBucket.addOrientedBox({ x: cx + right.x * 0.05, y: baseY + 0.43, z: cz + right.z * 0.05 }, right, UP, fwd, 0.05, 0.04, 0.05);
+      } else if (v === 3) {
+        plinthBucket.setHexColor('#D8D5CA');
+        plinthBucket.addOrientedBox({ x: cx, y: baseY + 0.04, z: cz }, right, UP, fwd, 0.11, 0.04, 0.11);
+        plinthBucket.addOrientedBox({ x: cx, y: baseY + 0.24, z: cz }, right, UP, fwd, 0.04, 0.17, 0.04);
+        openingBucket.addEmissiveBox({ x: cx, y: baseY + 0.44, z: cz }, right, UP, fwd, 0.06, 0.06, 0.06, '#F4D28A', 0.90);
+        plinthBucket.addOrientedBox({ x: cx, y: baseY + 0.53, z: cz }, diagA, UP, diagB, 0.12, 0.03, 0.12);
+      }
+    }
+  }
+
+  // 2) 建筑外墙「点击换装饰」（voxel.variant = 1 花窗花箱 / 2 竹帘雨篷 / 3 朱红挂灯+牌匾）
+  for (const wall of skeleton.walls) {
+    if (wall.kind !== 'exterior') continue;
+    const dx = wall.b.x - wall.a.x;
+    const dz = wall.b.z - wall.a.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.52) continue;
+    const wallRight: Vec3 = { x: dx / len, y: 0, z: dz / len };
+    const out = wall.outward;
+    const mx = (wall.a.x + wall.b.x) * 0.5;
+    const mz = (wall.a.z + wall.b.z) * 0.5;
+    const ownerQuad = findQuadAtPoint(grid, mx - out.x * 0.25, mz - out.z * 0.25);
+    if (!ownerQuad) continue;
+    const voxel = voxels.get(`${ownerQuad.id},${wall.level}`);
+    const v = voxel?.variant ?? 0;
+    if (v <= 0) continue;
+    const baseY = wall.a.y;
+
+    if (v === 1) {
+      // 窗下花箱 + 绿叶 + 淡粉/月白花簇
+      const boxY = baseY + wall.height * 0.28;
+      const bx = mx + out.x * 0.085;
+      const bz = mz + out.z * 0.085;
+      const hw = Math.min(len * 0.28, 0.22);
+      woodBucket.setHexColor('#7D5339');
+      woodBucket.addOrientedBox({ x: bx, y: boxY, z: bz }, wallRight, UP, out, hw, 0.045, 0.055);
+      foliageBucket.setHexColor('#5F8658');
+      foliageBucket.addOrientedBox({ x: bx, y: boxY + 0.06, z: bz }, wallRight, UP, out, hw * 0.92, 0.042, 0.048);
+      wallBucket.setHexColor(wall.id % 2 === 0 ? '#E8B0B8' : '#F2E7CF');
+      for (const s of [-0.55, 0, 0.55]) {
+        wallBucket.addOrientedBox(
+          { x: bx + wallRight.x * hw * s, y: boxY + 0.105, z: bz + wallRight.z * hw * s },
+          wallRight,
+          UP,
+          out,
+          0.028,
+          0.022,
+          0.028,
+        );
+      }
+    } else if (v === 2) {
+      // 江南竹帘雨篷（斜挑木框 + 暖竹帘面）
+      const topY = baseY + wall.height * 0.78;
+      const hw = Math.min(len * 0.34, 0.28);
+      woodBucket.setHexColor('#6B4B36');
+      woodBucket.addBeam(
+        { x: mx - wallRight.x * hw + out.x * 0.02, y: topY, z: mz - wallRight.z * hw + out.z * 0.02 },
+        { x: mx + wallRight.x * hw + out.x * 0.02, y: topY, z: mz + wallRight.z * hw + out.z * 0.02 },
+        0.022,
+      );
+      woodBucket.setHexColor('#C8B182');
+      woodBucket.addOrientedBox(
+        { x: mx + out.x * 0.12, y: topY - 0.055, z: mz + out.z * 0.12 },
+        wallRight,
+        { x: out.x * 0.38, y: 0.92, z: out.z * 0.38 },
+        { x: out.x * 0.92, y: -0.38, z: out.z * 0.92 },
+        hw,
+        0.014,
+        0.13,
+      );
+    } else if (v === 3) {
+      // 窗侧暖金朱红挂灯 + 墨漆小牌匾
+      const hangY = baseY + wall.height * 0.72;
+      const lx = mx + wallRight.x * Math.min(len * 0.28, 0.22) + out.x * 0.11;
+      const lz = mz + wallRight.z * Math.min(len * 0.28, 0.22) + out.z * 0.11;
+      woodBucket.setHexColor('#4A3629');
+      woodBucket.addBeam({ x: lx - out.x * 0.09, y: hangY + 0.06, z: lz - out.z * 0.09 }, { x: lx, y: hangY + 0.06, z: lz }, 0.016);
+      openingBucket.addEmissiveBox({ x: lx, y: hangY - 0.03, z: lz }, wallRight, UP, out, 0.045, 0.062, 0.045, '#F0B860', 0.90);
+      woodBucket.setHexColor('#3B2C24');
+      woodBucket.addOrientedBox(
+        { x: mx - wallRight.x * Math.min(len * 0.20, 0.16) + out.x * 0.035, y: baseY + wall.height * 0.74, z: mz - wallRight.z * Math.min(len * 0.20, 0.16) + out.z * 0.035 },
+        wallRight,
+        UP,
+        out,
+        0.09,
+        0.05,
+        0.016,
+      );
+    }
   }
 }
 

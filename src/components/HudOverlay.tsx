@@ -10,6 +10,7 @@ import {
   Eraser,
   FastForward,
   FolderOpen,
+  Footprints,
   Hammer,
   MoreHorizontal,
   Music2,
@@ -19,6 +20,8 @@ import {
   Share2,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
+  Sprout,
   Sun,
   Trash2,
   Undo2,
@@ -1176,12 +1179,54 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               aria-pressed={toolMode === 'demolish'}
               aria-label="拆除"
               title="拆除 (X)，亦可右键 / 长按拆除"
-              className={`zen-icon-btn flex h-7 items-center gap-1.5 rounded px-2.5 text-xs tracking-[0.12em] whitespace-nowrap ${
+              className={`zen-icon-btn flex h-7 items-center gap-1.5 rounded px-2 text-xs tracking-[0.12em] whitespace-nowrap ${
                 toolMode === 'demolish' ? activeBg : `${hoverBg} ${mutedText}`
               }`}
             >
               <Eraser className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">拆除</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-tool-garden"
+              onClick={() => onSelectToolMode('garden')}
+              aria-pressed={toolMode === 'garden'}
+              aria-label="造园"
+              title="造园笔刷「植」(G)：点空台基种竹林 / 花圃 / 荷塘，点水面建方塘荷池"
+              className={`zen-icon-btn flex h-7 items-center gap-1 rounded px-2 text-xs tracking-[0.12em] whitespace-nowrap ${
+                toolMode === 'garden' ? activeBg : `${hoverBg} ${mutedText}`
+              }`}
+            >
+              <Sprout className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">植</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-tool-path"
+              onClick={() => onSelectToolMode('path')}
+              aria-pressed={toolMode === 'path'}
+              aria-label="小径"
+              title="青石小径「径」(P)：点按或 Shift+拖拽铺设青石板路与临水石阶"
+              className={`zen-icon-btn flex h-7 items-center gap-1 rounded px-2 text-xs tracking-[0.12em] whitespace-nowrap ${
+                toolMode === 'path' ? activeBg : `${hoverBg} ${mutedText}`
+              }`}
+            >
+              <Footprints className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">径</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-tool-decorate"
+              onClick={() => onSelectToolMode('decorate')}
+              aria-pressed={toolMode === 'decorate'}
+              aria-label="换饰"
+              title="点击换装饰「饰」(D)：点屋墙切换花箱 / 竹帘 / 挂灯，点空台基切换石桌 / 盆景 / 石灯"
+              className={`zen-icon-btn flex h-7 items-center gap-1 rounded px-2 text-xs tracking-[0.12em] whitespace-nowrap ${
+                toolMode === 'decorate' ? activeBg : `${hoverBg} ${mutedText}`
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">饰</span>
             </button>
           </div>
 

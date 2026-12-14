@@ -1,6 +1,13 @@
 import { coordKey, inBounds, type VoxelGrid } from './gridLogic';
 import { DEFAULT_INFINITE_GRID_CHUNKS, findQuadAtPoint } from './quadGrid';
-import { CANONICAL_PALETTE_IDS, type IrregularQuadGrid, type PaletteId, type VoxelData } from './types';
+import {
+  CANONICAL_PALETTE_IDS,
+  GARDEN_KINDS,
+  type GardenKind,
+  type IrregularQuadGrid,
+  type PaletteId,
+  type VoxelData,
+} from './types';
 
 export const ISLAND_SAVE_VERSION = 4 as const;
 const LEGACY_ISLAND_SAVE_VERSIONS = [2, 3] as const;
@@ -12,6 +19,17 @@ const VALID_PALETTES = new Set<PaletteId>([
   'wood',
   'slate',
 ]);
+const VALID_GARDENS = new Set<GardenKind>(GARDEN_KINDS);
+
+export interface SerializedVoxelMeta {
+  g?: GardenKind;
+  p?: 1;
+  v?: number;
+}
+
+export type SerializedVoxelTuple =
+  | [number, number, PaletteId]
+  | [number, number, PaletteId, SerializedVoxelMeta];
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -25,8 +43,8 @@ export interface IslandSavePayload {
   chunks: string[];
   /** 时辰 0..1（晨 0 -> 午 0.33 -> 暮 0.67 -> 夜 1）；旧存档缺省时默认 0（晨） */
   timeOfDay?: number;
-  /** 规范化升序排列的体素元组：[quadId, y, palette] */
-  voxels: Array<[number, number, PaletteId]>;
+  /** 规范化升序排列的体素元组：[quadId, y, palette, meta?] */
+  voxels: SerializedVoxelTuple[];
 }
 
 export interface LoadedIsland {
@@ -78,7 +96,23 @@ export function serializeIsland(
     seed: Math.trunc(seed),
     chunks: [...chunks],
     timeOfDay: clampTimeOfDay(timeOfDay),
-    voxels: list.map((v) => [v.quadId, v.y, v.palette]),
+    voxels: list.map((v): SerializedVoxelTuple => {
+      const meta: SerializedVoxelMeta = {};
+      let hasMeta = false;
+      if (v.garden && VALID_GARDENS.has(v.garden)) {
+        meta.g = v.garden;
+        hasMeta = true;
+      }
+      if (v.path) {
+        meta.p = 1;
+        hasMeta = true;
+      }
+      if (v.variant !== undefined && v.variant > 0) {
+        meta.v = Math.trunc(v.variant) & 3;
+        hasMeta = true;
+      }
+      return hasMeta ? [v.quadId, v.y, v.palette, meta] : [v.quadId, v.y, v.palette];
+    }),
   };
   return JSON.stringify(payload);
 }
@@ -136,7 +170,7 @@ export function deserializeIsland(text: string, grid?: IrregularQuadGrid): Loade
     if (!Array.isArray(item) || item.length < 3) {
       throw new Error('无效的岛屿存档：体素条目格式错误');
     }
-    const [quadId, y, palette] = item;
+    const [quadId, y, palette, rawMeta] = item;
     if (
       typeof quadId !== 'number' ||
       !Number.isInteger(quadId) ||
@@ -157,6 +191,18 @@ export function deserializeIsland(text: string, grid?: IrregularQuadGrid): Loade
       palette: palette as PaletteId,
       placedAt: 0,
     };
+    if (rawMeta && typeof rawMeta === 'object') {
+      const m = rawMeta as SerializedVoxelMeta;
+      if (typeof m.g === 'string' && VALID_GARDENS.has(m.g as GardenKind)) {
+        data.garden = m.g as GardenKind;
+      }
+      if (m.p === 1) {
+        data.path = true;
+      }
+      if (typeof m.v === 'number' && Number.isInteger(m.v) && m.v > 0 && m.v <= 3) {
+        data.variant = m.v;
+      }
+    }
     voxels.set(coordKey(quadId, y), data);
   }
 

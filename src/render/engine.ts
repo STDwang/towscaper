@@ -1944,6 +1944,7 @@ export class JiangnanEngine {
       batched: true,
       lifeProps,
       propSprouts: this.placementChain.getActivePropSproutMap(this.elapsedTime),
+      voxels: this.grid,
     });
     this.worldGroup.add(this.miniatureLook.group);
 
@@ -2950,6 +2951,17 @@ export class JiangnanEngine {
         return { coord: hitCoord, isDemolish: true };
       }
 
+      if (action === 'decorate') {
+        return { coord: hitCoord, isDemolish: false };
+      }
+
+      if (action === 'garden' || action === 'path') {
+        if (hitCoord.y === 0 && !this.grid.has(coordKey(hitCoord.quadId, 1))) {
+          return { coord: hitCoord, isDemolish: false };
+        }
+        return null;
+      }
+
       const fIdx = hit.faceIndex ?? 0;
       const quad = this.quadGrid.quads[hitCoord.quadId];
       if (!quad) return null;
@@ -2975,8 +2987,8 @@ export class JiangnanEngine {
       return null;
     }
 
-    // 2. Build mode on water surface -> 点击水面加第 0 层台基
-    if (action === 'build' && this.waterPickPlane) {
+    // 2. Build / Garden / Path mode on water surface -> 点击水面加第 0 层台基（荷塘或青石栈道）
+    if ((action === 'build' || action === 'garden' || action === 'path') && this.waterPickPlane) {
       const waterHits = this.raycaster.intersectObject(this.waterPickPlane, false);
       if (waterHits.length > 0) {
         const p = waterHits[0].point;
@@ -3130,6 +3142,144 @@ export class JiangnanEngine {
           this.persistCurrentIsland();
         });
       }
+      return;
+    }
+
+    if (action === 'garden' || action === 'path' || action === 'decorate') {
+      const existing = this.grid.get(key);
+      if (action === 'decorate') {
+        if (!existing) return;
+        const prev = { ...existing };
+        const nextVar = ((existing.variant ?? 0) + 1) % 4;
+        const updated: VoxelData = { ...existing };
+        if (nextVar === 0) delete updated.variant;
+        else updated.variant = nextVar;
+        this.grid.set(key, updated);
+        if (options?.stroke) {
+          this.paintStrokeBefore.push(prev);
+          this.paintStrokeAfter.push({ ...updated });
+        } else {
+          this.history.push({ label: 'decorate', before: [prev], after: [updated] });
+        }
+        this.registerCellAnim(quadId, y, 2);
+        this.audio.playPlace(Math.min(y + 1, 6), this.computeSpatialAt(quad.center.x, y, quad.center.z));
+        this.rebuildWorldFromSkeleton(true);
+        this.persistCurrentIsland();
+        return;
+      }
+
+      if (y !== 0 || this.grid.has(coordKey(quadId, 1))) return;
+
+      if (action === 'garden') {
+        if (existing) {
+          const prev = { ...existing };
+          const updated: VoxelData = { ...existing };
+          if (options?.stroke) {
+            if (existing.garden) return;
+            updated.garden = 'bamboo';
+          } else {
+            const cycle: Array<VoxelData['garden']> = [undefined, 'bamboo', 'flowerbed', 'lotus'];
+            const idx = cycle.indexOf(existing.garden);
+            const nextGarden = cycle[(idx + 1) % cycle.length];
+            if (nextGarden) updated.garden = nextGarden;
+            else delete updated.garden;
+          }
+          if (updated.garden) delete updated.path;
+          this.grid.set(key, updated);
+          if (options?.stroke) {
+            this.paintStrokeBefore.push(prev);
+            this.paintStrokeAfter.push({ ...updated });
+          } else {
+            this.history.push({ label: 'garden', before: [prev], after: [updated] });
+          }
+          this.registerCellAnim(quadId, 0, 2);
+          this.audio.playPlace(1, this.computeSpatialAt(quad.center.x, 0, quad.center.z));
+          this.rebuildWorldFromSkeleton(true);
+          this.persistCurrentIsland();
+          return;
+        }
+        // 点空水面：建带方塘荷池的青石台基
+        if (!this.inV2Bounds(quadId, 0)) return;
+        const voxel: VoxelData = {
+          quadId,
+          y: 0,
+          palette: this.palette,
+          placedAt: this.elapsedTime,
+          garden: 'lotus',
+        };
+        this.grid.set(key, voxel);
+        if (options?.stroke) {
+          this.paintStrokeAfter.push({ ...voxel });
+        } else {
+          this.history.push({ label: 'garden', before: [], after: [voxel] });
+        }
+        this.skeletonSession.applyEdit(this.grid, {
+          type: 'add',
+          quadId,
+          y: 0,
+          palette: voxel.palette,
+          placedAt: voxel.placedAt,
+        });
+        this.registerCellAnim(quadId, 0, 1);
+        this.spawnWaterImpact(quad.center.x, quad.center.z);
+        this.audio.playPlace(0, this.computeSpatialAt(quad.center.x, 0, quad.center.z));
+        this.rebuildWorldFromSkeleton(true);
+        this.persistCurrentIsland();
+        return;
+      }
+
+      // action === 'path'
+      if (existing) {
+        const prev = { ...existing };
+        const updated: VoxelData = { ...existing };
+        const nextPath = options?.stroke ? true : !existing.path;
+        if (nextPath === Boolean(existing.path)) return;
+        if (nextPath) {
+          updated.path = true;
+          delete updated.garden;
+        } else {
+          delete updated.path;
+        }
+        this.grid.set(key, updated);
+        if (options?.stroke) {
+          this.paintStrokeBefore.push(prev);
+          this.paintStrokeAfter.push({ ...updated });
+        } else {
+          this.history.push({ label: 'path', before: [prev], after: [updated] });
+        }
+        this.registerCellAnim(quadId, 0, 2);
+        this.audio.playPlace(0, this.computeSpatialAt(quad.center.x, 0, quad.center.z));
+        this.rebuildWorldFromSkeleton(true);
+        this.persistCurrentIsland();
+        return;
+      }
+      // 点空水面：铺设带青石小径的临水台基
+      if (!this.inV2Bounds(quadId, 0)) return;
+      const voxel: VoxelData = {
+        quadId,
+        y: 0,
+        palette: this.palette,
+        placedAt: this.elapsedTime,
+        path: true,
+      };
+      this.grid.set(key, voxel);
+      if (options?.stroke) {
+        this.paintStrokeAfter.push({ ...voxel });
+      } else {
+        this.history.push({ label: 'path', before: [], after: [voxel] });
+      }
+      this.skeletonSession.applyEdit(this.grid, {
+        type: 'add',
+        quadId,
+        y: 0,
+        palette: voxel.palette,
+        placedAt: voxel.placedAt,
+      });
+      this.registerCellAnim(quadId, 0, 1);
+      this.spawnWaterImpact(quad.center.x, quad.center.z);
+      this.audio.playPlace(0, this.computeSpatialAt(quad.center.x, 0, quad.center.z));
+      this.rebuildWorldFromSkeleton(true);
+      this.persistCurrentIsland();
       return;
     }
 

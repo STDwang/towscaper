@@ -220,9 +220,20 @@ export default function App() {
           e.preventDefault();
           engineRef.current?.resetCameraView();
         }
-      } else if ((e.key === 'b' || e.key === 'B' || e.key === 'x' || e.key === 'X') && !mod && !e.altKey) {
+      } else if (
+        ['b', 'x', 'g', 'p', 'd'].includes(e.key.toLowerCase()) &&
+        !mod &&
+        !e.altKey
+      ) {
         if (!flyMode && !photoMode) {
-          const mode: ToolMode = e.key.toLowerCase() === 'b' ? 'build' : 'demolish';
+          const keyMap: Record<string, ToolMode> = {
+            b: 'build',
+            x: 'demolish',
+            g: 'garden',
+            p: 'path',
+            d: 'decorate',
+          };
+          const mode = keyMap[e.key.toLowerCase()]!;
           setToolMode(mode);
           engineRef.current?.setToolMode(mode);
         }
