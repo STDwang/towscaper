@@ -15,12 +15,16 @@ export interface AppliedDelta {
 }
 
 function cloneVoxel(v: VoxelData): VoxelData {
-  return {
+  const cloned: VoxelData = {
     quadId: v.quadId,
     y: v.y,
     palette: v.palette,
     placedAt: v.placedAt,
   };
+  if (v.garden !== undefined) cloned.garden = v.garden;
+  if (v.path) cloned.path = true;
+  if (v.variant !== undefined && v.variant !== 0) cloned.variant = v.variant;
+  return cloned;
 }
 
 /**

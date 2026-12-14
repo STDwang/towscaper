@@ -52,7 +52,11 @@ export function toLegacyPaletteId(id: PaletteId | undefined): LegacyPaletteId {
 
 export type AtmosphereMode = 'rain' | 'lantern';
 
-export type ToolMode = 'build' | 'demolish';
+export type ToolMode = 'build' | 'demolish' | 'garden' | 'path' | 'decorate';
+
+export type GardenKind = 'bamboo' | 'flowerbed' | 'lotus';
+
+export const GARDEN_KINDS: readonly GardenKind[] = ['bamboo', 'flowerbed', 'lotus'] as const;
 
 export type WonderId = 'bridge' | 'courtyard' | 'pagoda' | 'pavilion';
 
@@ -105,6 +109,12 @@ export interface VoxelData {
   y: number;
   palette: PaletteId;
   placedAt: number;
+  /** 造园笔刷「植」：在台基上种竹林、花圃或荷塘（仅 y === 0 生效） */
+  garden?: GardenKind;
+  /** 青石小径工具：在台基顶面铺设青石板小径与衔接石阶（仅 y === 0 生效） */
+  path?: boolean;
+  /** 点击换装饰：每格变体索引（0..3），切换门窗花箱/竹帘/灯笼与小物样式 */
+  variant?: number;
 }
 
 export type CellRole = 'residence' | 'bridge' | 'pagoda' | 'pavilion';

@@ -2,7 +2,9 @@ import { coordKey, inBounds, type VoxelGrid } from './gridLogic';
 import { DEFAULT_INFINITE_GRID_CHUNKS } from './quadGrid';
 import {
   CANONICAL_PALETTE_IDS,
+  GARDEN_KINDS,
   normalizePaletteId,
+  type GardenKind,
   type IrregularQuadGrid,
   type PaletteId,
   type VoxelData,
@@ -10,12 +12,13 @@ import {
 
 /**
  * 超短 URL 分享编解码（移植自 littlecity.io MIT 区间编码思路，适配《口袋江南》不规则四边形体素网格）：
- * - 魔数 "JN" + 版本号 1 + FNV-1a 32-bit 校验和 + 自适应二进制区间编码（Adaptive Binary Range Coder）
+ * - 魔数 "JN" + 版本号 1/2 + FNV-1a 32-bit 校验和 + 自适应二进制区间编码（Adaptive Binary Range Coder）
  * - 利用体素按 (quadId 增量, y, 邻格同色预测) 的空间相关性，将整座江南水乡压缩进可点击的 URL hash。
  */
 
 export const SHARE_CODEC_MAGIC = [0x4a, 0x4e] as const; // "JN"
 export const SHARE_CODEC_VERSION = 1 as const;
+export const SHARE_CODEC_VERSION_V2 = 2 as const;
 export const SHARE_HASH_PREFIX = '#town=';
 
 const TOP = 0x1000000;
@@ -238,9 +241,18 @@ const CTX = (() => {
     yVal: alloc(15), // 4-bit binary tree (2^4 - 1)
     samePalette: alloc(2),
     paletteVal: alloc(15), // 4-bit binary tree (12 palettes)
+    hasMeta: alloc(1),
+    gardenVal: alloc(3), // 2-bit binary tree (0=none, 1=bamboo, 2=flowerbed, 3=lotus)
+    pathFlag: alloc(1),
+    variantVal: alloc(3), // 2-bit binary tree (0..3)
     total: offset,
   };
 })();
+
+const GARDEN_TO_CODE = new Map<GardenKind, number>(
+  GARDEN_KINDS.map((g, idx) => [g, idx + 1]),
+);
+const CODE_TO_GARDEN: readonly (GardenKind | undefined)[] = [undefined, ...GARDEN_KINDS];
 
 const PALETTE_INDEX = new Map<PaletteId, number>(
   CANONICAL_PALETTE_IDS.map((id, idx) => [id, idx]),
@@ -265,6 +277,7 @@ function runCodecBody(
   coder: Coder,
   input: ShareIslandPayload | null,
   grid?: IrregularQuadGrid,
+  version: number = SHARE_CODEC_VERSION,
 ): ShareIslandPayload {
   const seed = codeSInt(coder, CTX.seed, input ? Math.trunc(input.seed) : 0);
   const timeQ = codeUInt(
@@ -353,6 +366,23 @@ function runCodecBody(
     const palIdx = samePal === 1 ? prevPaletteIdx : codeTreeSymbol(coder, CTX.paletteVal, 4, itemPalIdx);
     if (palIdx >= CANONICAL_PALETTE_IDS.length) throw new Error('分享码中的色板编号越界');
 
+    let garden: GardenKind | undefined;
+    let path = false;
+    let variant = 0;
+    if (version >= SHARE_CODEC_VERSION_V2) {
+      const itemGardenCode = item?.garden ? (GARDEN_TO_CODE.get(item.garden) ?? 0) : 0;
+      const itemPathBit = item?.path ? 1 : 0;
+      const itemVariant = item?.variant ? Math.trunc(item.variant) & 3 : 0;
+      const itemHasMeta = itemGardenCode !== 0 || itemPathBit !== 0 || itemVariant !== 0 ? 1 : 0;
+      const hasMeta = coder.bit(CTX.hasMeta, itemHasMeta);
+      if (hasMeta === 1) {
+        const gCode = codeTreeSymbol(coder, CTX.gardenVal, 2, itemGardenCode);
+        garden = CODE_TO_GARDEN[gCode];
+        path = coder.bit(CTX.pathFlag, itemPathBit) === 1;
+        variant = codeTreeSymbol(coder, CTX.variantVal, 2, itemVariant);
+      }
+    }
+
     prevQuad = quadId;
     prevY = y;
     prevPaletteIdx = palIdx;
@@ -364,6 +394,9 @@ function runCodecBody(
         palette: CANONICAL_PALETTE_IDS[palIdx]!,
         placedAt: 0,
       };
+      if (garden) voxel.garden = garden;
+      if (path) voxel.path = true;
+      if (variant > 0) voxel.variant = variant;
       voxels.set(coordKey(quadId, y), voxel);
     }
   }
@@ -385,14 +418,22 @@ export function encodeIslandShareCode(
   chunks: readonly string[] = DEFAULT_INFINITE_GRID_CHUNKS,
   timeOfDay = 0,
 ): string {
+  let needsV2 = false;
+  for (const v of voxels.values()) {
+    if (v.garden || v.path || (v.variant !== undefined && v.variant > 0)) {
+      needsV2 = true;
+      break;
+    }
+  }
+  const version = needsV2 ? SHARE_CODEC_VERSION_V2 : SHARE_CODEC_VERSION;
   const encoder = new RangeEncoder(CTX.total);
-  runCodecBody(encoder, { seed, chunks: [...chunks], timeOfDay, voxels });
+  runCodecBody(encoder, { seed, chunks: [...chunks], timeOfDay, voxels }, undefined, version);
   const body = encoder.finish();
 
   const packet = new Uint8Array(7 + body.length);
   packet[0] = SHARE_CODEC_MAGIC[0];
   packet[1] = SHARE_CODEC_MAGIC[1];
-  packet[2] = SHARE_CODEC_VERSION;
+  packet[2] = version;
   packet.set(body, 7);
 
   const checksum = fnv1a32(body, 0);
@@ -420,8 +461,9 @@ export function decodeIslandShareCode(code: string, grid?: IrregularQuadGrid): S
   if (packet[0] !== SHARE_CODEC_MAGIC[0] || packet[1] !== SHARE_CODEC_MAGIC[1]) {
     throw new Error('不是有效的《口袋江南》分享码');
   }
-  if (packet[2] !== SHARE_CODEC_VERSION) {
-    throw new Error(`不支持的分享码版本：${packet[2]}`);
+  const version = packet[2]!;
+  if (version !== SHARE_CODEC_VERSION && version !== SHARE_CODEC_VERSION_V2) {
+    throw new Error(`不支持的分享码版本：${version}`);
   }
   const expectedChecksum =
     ((packet[3]!) | ((packet[4]!) << 8) | ((packet[5]!) << 16) | ((packet[6]!) << 24)) >>> 0;
@@ -432,7 +474,7 @@ export function decodeIslandShareCode(code: string, grid?: IrregularQuadGrid): S
   }
 
   const decoder = new RangeDecoder(body, CTX.total);
-  return runCodecBody(decoder, null, grid);
+  return runCodecBody(decoder, null, grid, version);
 }
 
 export function buildShareUrl(baseHref: string, shareCode: string): string {

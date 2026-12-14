@@ -4,8 +4,10 @@ import { ALMANAC_ENTRIES, AlmanacCollector } from './almanac';
 import { clampBrushLength, planVoxelRun } from './brushRun';
 import { GestureStateMachine, LONG_PRESS_MS } from './gestureMachine';
 import { coordKey, type VoxelGrid } from './gridLogic';
+import { VoxelHistory } from './history';
 import { createV2DemoIsland, createV2Grid, createV2RandomIsland, V2_DEFAULT_SEED } from './islands';
-import { serializeIsland } from './persist';
+import { deserializeIsland, serializeIsland } from './persist';
+import { buildMiniatureLook } from '../render/looks/miniature/buildMiniatureSkeleton';
 import { getInfiniteGridChunkKeys } from './quadGrid';
 import {
   buildShareUrl,
@@ -80,6 +82,68 @@ test('shareCodec round-trips demo island and beats raw JSON length by > 3x', () 
     assert.equal(out.y, v.y);
     assert.equal(out.palette, v.palette);
   }
+});
+
+test('Phase 2 garden, path, and decorate metadata round-trips via persist, shareCodec v2, history, and 0 extra Draw Calls', () => {
+  const grid = createV2Grid(V2_DEFAULT_SEED);
+  const demo = createV2DemoIsland(grid);
+  const chunks = getInfiniteGridChunkKeys(grid);
+
+  const groundVoxels = Array.from(demo.values()).filter((v) => v.y === 0 && !demo.has(coordKey(v.quadId, 1)));
+  const bldgVoxels = Array.from(demo.values()).filter((v) => v.y === 1);
+  assert.ok(groundVoxels.length >= 4 && bldgVoxels.length >= 3);
+
+  groundVoxels[0]!.garden = 'bamboo';
+  groundVoxels[1]!.garden = 'flowerbed';
+  groundVoxels[2]!.garden = 'lotus';
+  groundVoxels[3]!.path = true;
+  bldgVoxels[0]!.variant = 1;
+  bldgVoxels[1]!.variant = 2;
+  bldgVoxels[2]!.variant = 3;
+
+  // 1) JSON persist round-trip
+  const json = serializeIsland(demo, V2_DEFAULT_SEED, chunks, 0.5);
+  const loaded = deserializeIsland(json, grid);
+  assert.equal(loaded.voxels.get(coordKey(groundVoxels[0]!.quadId, 0))?.garden, 'bamboo');
+  assert.equal(loaded.voxels.get(coordKey(groundVoxels[1]!.quadId, 0))?.garden, 'flowerbed');
+  assert.equal(loaded.voxels.get(coordKey(groundVoxels[2]!.quadId, 0))?.garden, 'lotus');
+  assert.equal(loaded.voxels.get(coordKey(groundVoxels[3]!.quadId, 0))?.path, true);
+  assert.equal(loaded.voxels.get(coordKey(bldgVoxels[0]!.quadId, 1))?.variant, 1);
+  assert.equal(loaded.voxels.get(coordKey(bldgVoxels[2]!.quadId, 1))?.variant, 3);
+
+  // 2) ShareCodec v2 round-trip
+  const code = encodeIslandShareCode(demo, V2_DEFAULT_SEED, chunks, 0.5);
+  const decoded = decodeIslandShareCode(code, grid);
+  assert.equal(decoded.voxels.get(coordKey(groundVoxels[0]!.quadId, 0))?.garden, 'bamboo');
+  assert.equal(decoded.voxels.get(coordKey(groundVoxels[1]!.quadId, 0))?.garden, 'flowerbed');
+  assert.equal(decoded.voxels.get(coordKey(groundVoxels[2]!.quadId, 0))?.garden, 'lotus');
+  assert.equal(decoded.voxels.get(coordKey(groundVoxels[3]!.quadId, 0))?.path, true);
+  assert.equal(decoded.voxels.get(coordKey(bldgVoxels[1]!.quadId, 1))?.variant, 2);
+
+  // 3) VoxelHistory preserves metadata on undo/redo
+  const history = new VoxelHistory(16);
+  const target = bldgVoxels[0]!;
+  const before = { ...target, variant: 1 };
+  const after = { ...target, variant: 2 };
+  demo.set(coordKey(target.quadId, target.y), after);
+  history.push({ label: 'decorate', before: [before], after: [after] });
+  history.undo(demo);
+  assert.equal(demo.get(coordKey(target.quadId, target.y))?.variant, 1);
+  history.redo(demo);
+  assert.equal(demo.get(coordKey(target.quadId, target.y))?.variant, 2);
+
+  // 4) Batched rendering emits <= 3 world meshes (0 extra Draw Calls)
+  const skel = evaluateSkeleton(grid, demo, V2_DEFAULT_SEED, 1);
+  const handle = buildMiniatureLook(skel, grid, undefined, V2_DEFAULT_SEED, {
+    batched: true,
+    voxels: demo,
+  });
+  let meshCount = 0;
+  handle.group.traverse((obj) => {
+    if ('isMesh' in obj && (obj as { isMesh?: boolean }).isMesh) meshCount++;
+  });
+  assert.ok(meshCount <= 3, `Phase 2 details must stay inside <= 3 batched meshes, got ${meshCount}`);
+  handle.dispose();
 });
 
 test('shareCodec rejects tampered share codes and parses URL hashes cleanly', () => {
