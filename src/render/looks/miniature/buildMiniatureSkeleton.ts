@@ -12,7 +12,7 @@ import {
   ROOF_EAVE_CORNER_LIFT,
   ROOF_EAVE_OVERHANG,
   ROOF_FLAT_HEIGHT,
-  ROOF_SLOPE,
+  ROOF_EAVE_SLOPE,
   ROOF_THICKNESS,
   distPointToSegment2D,
   roofHeightAt,
@@ -439,6 +439,22 @@ function createMineralPigmentMaterial(
           float localRoofY = fract((max(vWorldPos.y - uPlinthHeight, 0.0)) / uLayerHeight);
           float eaveLighten = smoothstep(0.55, 0.02, localRoofY) * 0.20;
           col = mix(col, col * 1.24 + vec3(0.03), eaveLighten);
+          // 手作瓦色：逐垄逐片 ±7% 明度与微冷暖差，打破整片平涂的塑料感（Tiny Glade 式不规则）
+          {
+            vec2 sh = N.xz;
+            float sl = length(sh);
+            vec2 sd = sl > 0.05 ? sh / sl : vec2(0.0, 1.0);
+            vec2 td = vec2(-sd.y, sd.x);
+            float tileCol = floor(dot(vWorldPos.xz, td) / 0.17);
+            float tileRow = floor(dot(vWorldPos.xz, sd) / 0.24);
+            float tv = hash31(vec3(tileCol, tileRow, 3.7)) - 0.5;
+            float patchy = wetWashNoise(vWorldPos.xz * 1.6 + vec2(11.0, 4.0)) - 0.5;
+            col *= 1.0 + tv * 0.14 + patchy * 0.10;
+            col = mix(col, col * vec3(1.04, 1.0, 0.92), max(tv, 0.0) * 0.5);
+            // 檐口青苔：近檐口低处偶见苔痕（雨润时更显）
+            float mossEdge = smoothstep(0.30, 0.05, localRoofY) * smoothstep(0.58, 0.80, patchy + 0.5 + tv * 0.3);
+            col = mix(col, col * vec3(0.86, 1.02, 0.80), mossEdge * (0.35 + wet * 0.25));
+          }
           if (wet > 0.01) {
             col = mix(col, col * vec3(0.84, 0.88, 0.92), wet * 0.52);
           }
@@ -448,6 +464,18 @@ function createMineralPigmentMaterial(
           float isSide = 1.0 - isTop;
           float wetBand = (1.0 - smoothstep(0.0, 0.16 + wet * 0.06, vWorldPos.y)) * isSide;
           col = mix(col, uIndigoColor, wetBand * (0.20 + wet * 0.14));
+          // 驳岸青苔：水线以上有机斑块状苔痕，向上渐稀（石缝里长出的绿意）
+          {
+            vec2 sidePos = abs(N.x) > abs(N.z) ? vWorldPos.zy : vWorldPos.xy;
+            float mossN = wetWashNoise(sidePos * vec2(3.2, 5.5) + vec2(1.3, 7.7)) * 0.7
+              + wetWashNoise(sidePos * vec2(9.0, 12.0)) * 0.3;
+            float mossBand = smoothstep(0.42, 0.12, vWorldPos.y) * smoothstep(0.0, 0.05, vWorldPos.y);
+            float moss = smoothstep(0.42, 0.66, mossN) * mossBand * isSide;
+            col = mix(col, col * vec3(0.62, 0.86, 0.54) + vec3(0.0, 0.025, 0.0), moss * 0.75);
+            // 台基顶面贴墙边缘与石缝的极淡青苔（只在侧面上沿一圈）
+            float rimMoss = smoothstep(0.62, 0.80, mossN) * isTop * smoothstep(0.5, 0.95, wetWashNoise(vWorldPos.xz * 4.0));
+            col = mix(col, col * vec3(0.80, 0.95, 0.74), rimMoss * 0.35);
+          }
 
           // S4 / C1 雨后青石板发湿：逐块石板深浅吸墨 + 有机浅积水天光/暮灯淡染（绝无镜面高光）
           if (wet > 0.01 && isTop > 0.05) {
@@ -476,6 +504,23 @@ function createMineralPigmentMaterial(
           float wallBaseBand = 1.0 - smoothstep(0.0, 0.14 + wet * 0.08, fY);
           col = mix(col, uIndigoColor, underEaveBand * 0.14);
           col = mix(col, uIndigoColor, wallBaseBand * (0.08 + wet * 0.10));
+
+          // 江南白墙岁月痕：檐下雨水冲刷出的竖向淡墨水渍 + 地面层返潮青苔 + 墙根接触暗部
+          vec2 wpos = abs(N.x) > abs(N.z) ? vWorldPos.zy : vWorldPos.xy;
+          float streakCol = wetWashNoise(vec2(wpos.x * 7.5, 3.3));
+          float streakLen = wetWashNoise(vec2(wpos.x * 2.2 + 5.0, wpos.y * 0.9));
+          float streak = smoothstep(0.48, 0.80, streakCol) * smoothstep(0.25, 0.95, fY) * smoothstep(0.25, 0.70, streakLen);
+          float streakAmt = (vMode < 3.5 ? 0.30 : 0.20) + wet * 0.14;
+          col = mix(col, col * vec3(0.74, 0.75, 0.70), streak * streakAmt);
+          // 地面层（首层）返潮：有机起伏的上缘 + 淡青苔
+          float groundRel = vWorldPos.y - uPlinthHeight;
+          float dampEdge = 0.10 + wetWashNoise(vec2(wpos.x * 3.1, 1.7)) * 0.16 + wet * 0.06;
+          float rising = (1.0 - smoothstep(dampEdge - 0.05, dampEdge + 0.03, groundRel)) * step(-0.02, groundRel);
+          float mossy = smoothstep(0.45, 0.75, wetWashNoise(wpos * vec2(6.0, 9.0) + 2.0));
+          col = mix(col, col * mix(vec3(0.80, 0.80, 0.75), vec3(0.66, 0.82, 0.58), mossy), rising * 0.70);
+          // 墙根接触暗部（伪 AO）：建筑「扎」进台基，而非摆在上面
+          float contact = 1.0 - smoothstep(0.0, 0.16, groundRel);
+          col *= 1.0 - contact * 0.30 * step(-0.02, groundRel);
         } else if (vMode > 5.5 && vMode < 6.5) {
           // 泥金（gold）：唯一带极轻视角流光（06 第 3.3 / 3.7 节）
           float rim = pow(1.0 - max(0.0, abs(dot(N, V))), 2.2);
@@ -2473,7 +2518,8 @@ function buildRoofGeometry(
   for (let i = 0; i < eaveEdges.length; i++) {
     const e = eaveEdges[i];
     const edgeOverhang = e.tClass === 'T2' ? 0.14 : ROOF_EAVE_OVERHANG;
-    const eaveDrop = edgeOverhang * ROOF_SLOPE * 0.62;
+    // 反宇屋面：出檐沿檐口缓坡继续外伸并略收平（宇卑而吐水疾），配合凸角起翘形成飞檐
+    const eaveDrop = edgeOverhang * ROOF_EAVE_SLOPE * 0.7;
     const overA = computeCornerOverhang(e.a.x, e.a.z, e.outward, edgeOverhang);
     const overB = computeCornerOverhang(e.b.x, e.b.z, e.outward, edgeOverhang);
 
@@ -4430,6 +4476,219 @@ function buildLifePropsGeometry(
           0.022 * s,
           0.068 * s,
           0.062 * s,
+        );
+      }
+    } else if (prop.kind === 'weeping_willow') {
+      // 临水垂柳：石圈根座 + 向水面微倾曲干 + 分杈 + 多层柳冠 + 微风轻摆柳丝（0 新增 Draw Call）
+      plinthBucket.setHexColor('#AEB4AD');
+      plinthBucket.addOrientedBox(
+        { x: p.x, y: p.y + 0.024 * s, z: p.z },
+        right,
+        UP,
+        fwd,
+        0.115 * s,
+        0.024 * s,
+        0.115 * s,
+      );
+      woodBucket.setHexColor('#5A4030');
+      const midTrunk: Vec3 = {
+        x: p.x + fwd.x * 0.09 * s + right.x * (prop.variant - 1) * 0.03 * s,
+        y: p.y + 0.44 * s,
+        z: p.z + fwd.z * 0.09 * s + right.z * (prop.variant - 1) * 0.03 * s,
+      };
+      const topTrunk: Vec3 = {
+        x: midTrunk.x + fwd.x * 0.14 * s,
+        y: p.y + 0.82 * s,
+        z: midTrunk.z + fwd.z * 0.14 * s,
+      };
+      woodBucket.addBeam({ x: p.x, y: p.y + 0.02 * s, z: p.z }, midTrunk, 0.052 * s);
+      woodBucket.addBeam(midTrunk, topTrunk, 0.038 * s);
+      const boughL: Vec3 = {
+        x: topTrunk.x - right.x * 0.22 * s + fwd.x * 0.08 * s,
+        y: topTrunk.y + 0.12 * s,
+        z: topTrunk.z - right.z * 0.22 * s + fwd.z * 0.08 * s,
+      };
+      const boughR: Vec3 = {
+        x: topTrunk.x + right.x * 0.20 * s + fwd.x * 0.14 * s,
+        y: topTrunk.y + 0.06 * s,
+        z: topTrunk.z + right.z * 0.20 * s + fwd.z * 0.14 * s,
+      };
+      woodBucket.addBeam(midTrunk, boughL, 0.024 * s);
+      woodBucket.addBeam(topTrunk, boughR, 0.024 * s);
+
+      const willowTones = ['#6E9263', '#7FA171', '#5D8055'];
+      // 柔和多层柳冠
+      foliageBucket.setHexColor(willowTones[0]);
+      foliageBucket.addOrientedBox(
+        { x: topTrunk.x, y: topTrunk.y + 0.14 * s, z: topTrunk.z },
+        right,
+        UP,
+        fwd,
+        0.28 * s,
+        0.12 * s,
+        0.26 * s,
+      );
+      foliageBucket.setHexColor(willowTones[1]);
+      foliageBucket.addOrientedBox(
+        { x: boughL.x, y: boughL.y + 0.08 * s, z: boughL.z },
+        right,
+        UP,
+        fwd,
+        0.20 * s,
+        0.095 * s,
+        0.19 * s,
+      );
+      foliageBucket.setHexColor(willowTones[2]);
+      foliageBucket.addOrientedBox(
+        { x: boughR.x, y: boughR.y + 0.07 * s, z: boughR.z },
+        right,
+        UP,
+        fwd,
+        0.21 * s,
+        0.095 * s,
+        0.20 * s,
+      );
+
+      // 7 束下垂柳丝（挂点在枝冠处，利用 aBirth.y = 3/5 随微风柔摆）
+      const frondOffsets: Array<[number, number, number, number]> = [
+        [-0.24, 0.10, 0.14, 0.46],
+        [-0.12, 0.16, 0.24, 0.54],
+        [0.02, 0.14, 0.28, 0.58],
+        [0.16, 0.10, 0.24, 0.50],
+        [0.26, 0.06, 0.10, 0.42],
+        [-0.18, 0.08, -0.06, 0.36],
+        [0.12, 0.08, -0.08, 0.34],
+      ];
+      const basePhase = prop.phase ?? 0;
+      for (let fi = 0; fi < frondOffsets.length; fi++) {
+        const [rx, ry, fz, dropLen] = frondOffsets[fi];
+        const fx = topTrunk.x + right.x * rx * s + fwd.x * fz * s;
+        const fy = topTrunk.y + ry * s;
+        const fzW = topTrunk.z + right.z * rx * s + fwd.z * fz * s;
+        const hangAnchor: Vec3 = { x: fx, y: fy, z: fzW };
+        if (sproutStart !== undefined) {
+          foliageBucket.setPropSprout(hangAnchor, sproutStart, true);
+        } else {
+          foliageBucket.setWindSway(hangAnchor, basePhase + fi * 0.85);
+        }
+        foliageBucket.setHexColor(willowTones[fi % willowTones.length]);
+        const hLen = dropLen * s;
+        foliageBucket.addOrientedBox(
+          { x: fx, y: fy - hLen * 0.5, z: fzW },
+          right,
+          UP,
+          fwd,
+          0.022 * s,
+          hLen * 0.5,
+          0.014 * s,
+        );
+      }
+      foliageBucket.setCellAnim(undefined);
+    } else if (prop.kind === 'lotus_cluster') {
+      // 岸边荷叶荷花（贴水面 y = 0.015..0.022，0 新增 Draw Call）
+      const diagA = normalizeXZ(right.x + fwd.x, right.z + fwd.z);
+      const diagB = normalizeXZ(-right.x + fwd.x, -right.z + fwd.z);
+      const padOffsets: Array<[number, number, number, string]> = [
+        [0.0, 0.0, 0.135, '#597D56'],
+        [0.17, 0.10, 0.115, '#688D62'],
+        [-0.14, 0.13, 0.105, '#4F724E'],
+        [0.04, -0.15, 0.095, '#64895E'],
+      ];
+      const padCount = prop.variant === 0 ? 4 : 3;
+      for (let pi = 0; pi < padCount; pi++) {
+        const [ox, oz, rad, colHex] = padOffsets[pi];
+        const px = p.x + (right.x * ox + fwd.x * oz) * s;
+        const pz = p.z + (right.z * ox + fwd.z * oz) * s;
+        const py = 0.015 + pi * 0.0025;
+        foliageBucket.setHexColor(colHex);
+        // 双旋转扁方拼出八角圆润荷叶
+        foliageBucket.addOrientedBox(
+          { x: px, y: py, z: pz },
+          right,
+          UP,
+          fwd,
+          rad * s,
+          0.007,
+          rad * s,
+        );
+        foliageBucket.addOrientedBox(
+          { x: px, y: py + 0.001, z: pz },
+          diagA,
+          UP,
+          diagB,
+          rad * 0.96 * s,
+          0.007,
+          rad * 0.96 * s,
+        );
+      }
+      // 1-2 朵宋画淡粉/月白荷花苞
+      const bloomCount = prop.variant === 2 ? 2 : 1;
+      for (let bi = 0; bi < bloomCount; bi++) {
+        const bx = p.x + (right.x * (bi === 0 ? 0.05 : -0.11) + fwd.x * (bi === 0 ? 0.04 : 0.09)) * s;
+        const bz = p.z + (right.z * (bi === 0 ? 0.05 : -0.11) + fwd.z * (bi === 0 ? 0.04 : 0.09)) * s;
+        const stemTop = (0.068 + bi * 0.018) * s;
+        foliageBucket.setHexColor('#557750');
+        foliageBucket.addBeam({ x: bx, y: 0.01, z: bz }, { x: bx, y: stemTop, z: bz }, 0.01 * s);
+        wallBucket.setHexColor(bi === 0 ? '#E8B6BC' : '#F4EAE0');
+        wallBucket.addOrientedBox(
+          { x: bx, y: stemTop + 0.02 * s, z: bz },
+          right,
+          UP,
+          fwd,
+          0.036 * s,
+          0.022 * s,
+          0.036 * s,
+        );
+        wallBucket.addOrientedBox(
+          { x: bx, y: stemTop + 0.032 * s, z: bz },
+          diagA,
+          UP,
+          diagB,
+          0.026 * s,
+          0.026 * s,
+          0.026 * s,
+        );
+      }
+    } else if (prop.kind === 'grass_tuft') {
+      // 墙根/石缝苔草簇：多向交错小草叶 + 偶见微小白花，柔化建筑与台基硬切缝
+      const diagA = normalizeXZ(right.x + fwd.x, right.z + fwd.z);
+      const diagB = normalizeXZ(-right.x + fwd.x, -right.z + fwd.z);
+      const grassCols = ['#628356', '#749666', '#537349'];
+      const blades: Array<[number, number, number, number, number]> = [
+        [0.0, 0.0, 0.055, 0.062, 0],
+        [0.048, 0.02, 0.045, 0.048, 1],
+        [-0.046, 0.024, 0.042, 0.052, 2],
+        [0.015, -0.032, 0.038, 0.042, 1],
+      ];
+      for (let bi = 0; bi < blades.length; bi++) {
+        const [bx, bz, hw, hh, ci] = blades[bi];
+        const rx = bi % 2 === 0 ? right : diagA;
+        const fz = bi % 2 === 0 ? fwd : diagB;
+        foliageBucket.setHexColor(grassCols[(ci + prop.variant) % grassCols.length]);
+        foliageBucket.addOrientedBox(
+          {
+            x: p.x + (right.x * bx + fwd.x * bz) * s,
+            y: p.y + hh * s * 0.85,
+            z: p.z + (right.z * bx + fwd.z * bz) * s,
+          },
+          rx,
+          UP,
+          fz,
+          hw * s,
+          hh * s,
+          hw * 0.65 * s,
+        );
+      }
+      if (prop.variant === 2) {
+        wallBucket.setHexColor('#EFE5CE');
+        wallBucket.addOrientedBox(
+          { x: p.x + right.x * 0.025 * s, y: p.y + 0.115 * s, z: p.z + right.z * 0.025 * s },
+          right,
+          UP,
+          fwd,
+          0.018 * s,
+          0.015 * s,
+          0.018 * s,
         );
       }
     }

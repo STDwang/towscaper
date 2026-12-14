@@ -7,6 +7,9 @@ export type LifePropKind =
   | 'potted_plant'
   | 'potted_plum'
   | 'courtyard_tree'
+  | 'weeping_willow'
+  | 'lotus_cluster'
+  | 'grass_tuft'
   | 'stone_lantern'
   | 'boat'
   | 'water_jar'
@@ -57,6 +60,30 @@ export const LIFE_PROP_SPECS: Readonly<Record<LifePropKind, LifePropSpec>> = {
     probability: '天井院 100% / 空台基 5.25%',
     maxCount: 12,
     minSpacing: 0.55,
+  },
+  weeping_willow: {
+    kind: 'weeping_willow',
+    label: '临水垂柳',
+    condition: '空台基临水驳岸边角（非河埠头），枝条探向水面随风轻摆',
+    probability: '42%',
+    maxCount: 6,
+    minSpacing: 1.55,
+  },
+  lotus_cluster: {
+    kind: 'lotus_cluster',
+    label: '岸边荷叶荷花',
+    condition: '临水驳岸外侧静水区（非埠头，避开乌篷船 >= 0.78）',
+    probability: '34%',
+    maxCount: 14,
+    minSpacing: 0.78,
+  },
+  grass_tuft: {
+    kind: 'grass_tuft',
+    label: '墙根苔草',
+    condition: '一层外墙根与空台基石缝边角，柔化建筑与石台基接缝',
+    probability: '墙根 46% / 台基角 28%',
+    maxCount: 28,
+    minSpacing: 0.34,
   },
   potted_plant: {
     kind: 'potted_plant',
@@ -759,11 +786,137 @@ export function evaluateLifeProps(skeleton: Skeleton, seed = 20260417): LifeProp
     }
   }
 
+  // 7b) 自生植被层（对标 Tiny Glade 绿意扎根感）：临水垂柳 + 岸边荷叶荷花 + 墙根苔草
+  const plinthCenters: Array<{ x: number; z: number }> = [];
+  for (const plinth of skeleton.plinths) {
+    plinthCenters.push({
+      x: (plinth.corners[0].x + plinth.corners[1].x + plinth.corners[2].x + plinth.corners[3].x) * 0.25,
+      z: (plinth.corners[0].z + plinth.corners[1].z + plinth.corners[2].z + plinth.corners[3].z) * 0.25,
+    });
+  }
+
+  for (const plinth of skeleton.plinths) {
+    const hasDock = plinth.waterEdges.some((we) => we.hasDock);
+    const isEmptyPlinth = !occupiedPlinthQuads.has(plinth.quadId) && !treeQuads.has(plinth.quadId);
+    const cx = (plinth.corners[0].x + plinth.corners[1].x + plinth.corners[2].x + plinth.corners[3].x) * 0.25;
+    const cz = (plinth.corners[0].z + plinth.corners[1].z + plinth.corners[2].z + plinth.corners[3].z) * 0.25;
+
+    for (const we of plinth.waterEdges) {
+      if (we.hasDock) continue;
+      const dx = we.b.x - we.a.x;
+      const dz = we.b.z - we.a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.35) continue;
+
+      // 临水垂柳：长在空台基临水边偏角位，树干与柳丝自然探向水面
+      if (isEmptyPlinth && !hasDock && hashChance(plinth.quadId, we.edgeIdx, seed, 0.42, 910)) {
+        const edgeT = hashChance(plinth.quadId, we.edgeIdx, seed, 0.5, 911) ? 0.24 : 0.76;
+        const wx = we.a.x + dx * edgeT - we.outward.x * 0.18;
+        const wz = we.a.z + dz * edgeT - we.outward.z * 0.18;
+        pushCandidate(
+          {
+            kind: 'weeping_willow',
+            pos: { x: wx, y: plinth.height, z: wz },
+            supportY: plinth.height,
+            dir: we.outward,
+            scale: 0.92 + hashFloat(plinth.quadId, we.edgeIdx, seed, 912) * 0.24,
+            variant: Math.floor(hashFloat(plinth.quadId, we.edgeIdx, seed, 913) * 3),
+            placement: 'plinth',
+            phase: hashFloat(plinth.quadId, we.edgeIdx, seed, 914) * Math.PI * 2,
+          },
+          0,
+          hashFloat(plinth.quadId, we.edgeIdx, seed, 915),
+        );
+      }
+
+      // 岸边荷叶荷花：浮于非埠头驳岸外侧静水，避开停泊小船与其他台基
+      if (hashChance(plinth.quadId, we.edgeIdx, seed, 0.34, 920)) {
+        const edgeT = 0.22 + hashFloat(plinth.quadId, we.edgeIdx, seed, 921) * 0.56;
+        const outDist = 0.48 + hashFloat(plinth.quadId, we.edgeIdx, seed, 922) * 0.55;
+        const lx = we.a.x + dx * edgeT + we.outward.x * outDist;
+        const lz = we.a.z + dz * edgeT + we.outward.z * outDist;
+        const nearBoat = selectedBoats.some((b) => Math.hypot(b.pos.x - lx, b.pos.z - lz) < 0.78);
+        const insidePlinth = plinthCenters.some((pc) => Math.hypot(pc.x - lx, pc.z - lz) < 0.62);
+        if (!nearBoat && !insidePlinth) {
+          const ang = hashFloat(plinth.quadId, we.edgeIdx, seed, 923) * Math.PI * 2;
+          pushCandidate(
+            {
+              kind: 'lotus_cluster',
+              pos: { x: lx, y: 0, z: lz },
+              supportY: 0,
+              dir: { x: Math.cos(ang), y: 0, z: Math.sin(ang) },
+              scale: 0.88 + hashFloat(plinth.quadId, we.edgeIdx, seed, 924) * 0.26,
+              variant: Math.floor(hashFloat(plinth.quadId, we.edgeIdx, seed, 925) * 3),
+              placement: 'open_water',
+              phase: hashFloat(plinth.quadId, we.edgeIdx, seed, 926) * Math.PI * 2,
+            },
+            1,
+            hashFloat(plinth.quadId, we.edgeIdx, seed, 927),
+          );
+        }
+      }
+    }
+
+    // 空台基边角石缝小草（28%）
+    if (isEmptyPlinth && !hasDock && hashChance(plinth.quadId, 9, seed, 0.28, 930)) {
+      const cIdx = Math.floor(hashFloat(plinth.quadId, 1, seed, 931) * 4);
+      const cPt = plinth.corners[cIdx];
+      const gx = cx + (cPt.x - cx) * 0.72;
+      const gz = cz + (cPt.z - cz) * 0.72;
+      const ang = hashFloat(plinth.quadId, 2, seed, 932) * Math.PI * 2;
+      pushCandidate(
+        {
+          kind: 'grass_tuft',
+          pos: { x: gx, y: plinth.height, z: gz },
+          supportY: plinth.height,
+          dir: { x: Math.cos(ang), y: 0, z: Math.sin(ang) },
+          scale: 0.86 + hashFloat(plinth.quadId, 3, seed, 933) * 0.26,
+          variant: Math.floor(hashFloat(plinth.quadId, 4, seed, 934) * 3),
+          placement: 'plinth',
+          phase: hashFloat(plinth.quadId, 5, seed, 935) * Math.PI * 2,
+        },
+        2,
+        hashFloat(plinth.quadId, 6, seed, 936),
+      );
+    }
+  }
+
+  // 一层临街外墙根苔草（紧贴墙脚接缝，46%，优先柔化建筑与台基硬切边）
+  for (const wall of skeleton.walls) {
+    if (wall.kind !== 'exterior' || wall.level !== 1 || wall.facing !== 'street') continue;
+    const dx = wall.b.x - wall.a.x;
+    const dz = wall.b.z - wall.a.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.45) continue;
+    if (!hashChance(wall.id, wall.level, seed, 0.46, 940)) continue;
+    // 避开门洞正中，优先长在墙角两端
+    const t = hashChance(wall.id, 1, seed, 0.5, 941)
+      ? 0.12 + hashFloat(wall.id, 2, seed, 942) * 0.14
+      : 0.74 + hashFloat(wall.id, 2, seed, 942) * 0.14;
+    const gx = wall.a.x + dx * t + wall.outward.x * 0.065;
+    const gz = wall.a.z + dz * t + wall.outward.z * 0.065;
+    pushCandidate(
+      {
+        kind: 'grass_tuft',
+        pos: { x: gx, y: wall.a.y, z: gz },
+        supportY: wall.a.y,
+        dir: wall.outward,
+        scale: 0.9 + hashFloat(wall.id, 3, seed, 943) * 0.25,
+        variant: Math.floor(hashFloat(wall.id, 4, seed, 944) * 3),
+        placement: 'street_wall',
+        phase: hashFloat(wall.id, 5, seed, 945) * Math.PI * 2,
+      },
+      1,
+      hashFloat(wall.id, 6, seed, 946),
+    );
+  }
+
   // 8) 按类别确定性排序、防重叠去重与 maxCount 严格封顶
   const props: LifeProp[] = [];
   const placedGroundSpots: Vec3[] = [];
   const groundKinds = new Set<LifePropKind>([
     'courtyard_tree',
+    'weeping_willow',
     'potted_plant',
     'potted_plum',
     'water_jar',
@@ -775,6 +928,7 @@ export function evaluateLifeProps(skeleton: Skeleton, seed = 20260417): LifeProp
   const orderedKinds: LifePropKind[] = [
     'stone_railing',
     'courtyard_tree',
+    'weeping_willow',
     'stone_lantern',
     'boat',
     'drying_rack',
@@ -783,6 +937,8 @@ export function evaluateLifeProps(skeleton: Skeleton, seed = 20260417): LifeProp
     'bamboo_chair',
     'bench',
     'potted_plant',
+    'grass_tuft',
+    'lotus_cluster',
     'eave_lantern',
     'river_lantern',
   ];

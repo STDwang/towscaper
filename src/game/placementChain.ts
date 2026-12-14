@@ -189,10 +189,13 @@ const SPROUT_KIND_RANK: Readonly<Record<LifePropKind, number>> = {
   eave_lantern: 5,
   bench: 6,
   courtyard_tree: 7,
-  stone_lantern: 8,
-  boat: 9,
-  stone_railing: 10,
-  river_lantern: 11,
+  weeping_willow: 7,
+  grass_tuft: 8,
+  stone_lantern: 9,
+  lotus_cluster: 10,
+  boat: 11,
+  stone_railing: 12,
+  river_lantern: 13,
 };
 
 /**

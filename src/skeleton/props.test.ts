@@ -99,6 +99,14 @@ test('[S2] 全 12 类生活自生小物严格遵守数量上限、不悬空、�
             assert.ok(d >= 0.84, `${sample.name}: 荷花河灯与乌篷船重叠 (dist=${d})`);
           }
         }
+        if (p.kind === 'lotus_cluster') {
+          assert.equal(p.pos.y, 0);
+          assert.equal(p.supportY, 0);
+          for (const b of boats) {
+            const d = Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z);
+            assert.ok(d >= 0.77, `${sample.name}: 荷叶荷花与乌篷船重叠 (dist=${d})`);
+          }
+        }
       }
 
       for (const [kind, count] of counts.entries()) {
@@ -108,7 +116,7 @@ test('[S2] 全 12 类生活自生小物严格遵守数量上限、不悬空、�
     }
   }
 
-  // 验证 S2 新增的核心生活元素全部能在真实岛屿上自然长出
+  // 验证 S2 及自生植被层核心元素全部能在真实岛屿上自然长出
   for (const required of [
     'potted_plum',
     'bamboo_chair',
@@ -117,6 +125,9 @@ test('[S2] 全 12 类生活自生小物严格遵守数量上限、不悬空、�
     'eave_lantern',
     'river_lantern',
     'courtyard_tree',
+    'weeping_willow',
+    'lotus_cluster',
+    'grass_tuft',
     'boat',
   ] as LifePropKind[]) {
     assert.ok(observedKinds.has(required), `S2 生活小物 ${required} 未在样本岛屿上触发生成`);
